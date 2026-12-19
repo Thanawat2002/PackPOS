@@ -251,16 +251,41 @@
         <div id="sh-token"></div>
       </div>
       <div class="card">
+        <h2>บัญชีสาขา</h2>
+        <p class="muted">ใช้เชื่อมเครื่องในโปรแกรม PackPOS (ตั้งค่า → ฐานข้อมูลกลาง) ได้เฉพาะสาขาของบัญชีนั้น · เข้าหน้าเว็บนี้ไม่ได้ · ให้พนักงานใช้แทนบัญชีเจ้าของ</p>
+        <div class="table-wrap" id="acc-table"></div>
+        <form id="acc-form" class="form-row" style="margin-top:14px">
+          <label>สาขา <select id="acc-shop" required style="width:200px"></select></label>
+          <label>Username (a-z 0-9 _ . -)
+            <input id="acc-user" required pattern="[a-zA-Z0-9_.\-]{3,32}" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="เช่น sm-staff" style="width:180px"></label>
+          <label>Password (อย่างน้อย 8 ตัว)
+            <input id="acc-pass" type="password" required minlength="8" autocomplete="new-password" style="width:180px"></label>
+          <button class="primary" type="submit">สร้างบัญชี</button>
+        </form>
+      </div>
+      <div class="card">
         <h2>เพิ่มสาขา</h2>
         <form id="sh-form" class="form-row">
           <label>รหัสสาขา (A-Z, 0-9 ยาว 2-6 ตัว)
             <input id="sh-code" required maxlength="6" pattern="[A-Za-z0-9]{2,6}" placeholder="เช่น BK" style="text-transform:uppercase;width:160px"></label>
           <label>ชื่อสาขา (ใช้เป็นหัวใบเสร็จเริ่มต้น)
             <input id="sh-name" required placeholder="เช่น Flash บางเขน" style="width:260px"></label>
+          <label>Username ของสาขา (ไม่บังคับ)
+            <input id="sh-user" pattern="[a-zA-Z0-9_.\-]{3,32}" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="เช่น bk-staff" style="width:180px"></label>
+          <label>Password ของสาขา
+            <input id="sh-pass" type="password" minlength="8" autocomplete="new-password" style="width:180px"></label>
           <button class="primary" type="submit">สร้างสาขา</button>
         </form>
-        <p class="muted">รหัสสาขาจะใช้นำหน้าเลขบิล เช่น BK1-R-000001 และเปลี่ยนภายหลังไม่ได้</p>
+        <p class="muted">รหัสสาขาจะใช้นำหน้าเลขบิล เช่น BK1-R-000001 และเปลี่ยนภายหลังไม่ได้ · ใส่ username/password เพื่อสร้างบัญชีสาขาไปพร้อมกัน (สร้างทีหลังก็ได้)</p>
       </div>
+      <dialog id="acc-dialog">
+        <h2 id="acc-dlg-title">ตั้งรหัสผ่านใหม่</h2>
+        <form id="acc-dlg-form">
+          <input id="acc-dlg-pass" type="password" placeholder="รหัสผ่านใหม่ (อย่างน้อย 8 ตัว)" minlength="8" autocomplete="new-password" required>
+          <div class="err" id="acc-dlg-err"></div>
+          <div class="row"><button type="button" id="acc-dlg-cancel">ยกเลิก</button><button class="primary" type="submit">บันทึก</button></div>
+        </form>
+      </dialog>
     </section>
   </main>
 </div>
@@ -512,42 +537,97 @@ $('sa-refresh').addEventListener('click', () => loadSales().catch(() => {}));
 async function renderShops() {
   await loadShops();
   $('sh-table').innerHTML = shops.length
-    ? `<table><tr><th>รหัส</th><th>ชื่อ</th><th>สร้างเมื่อ</th><th>sync ล่าสุด</th><th></th></tr>
-      ${shops.map((s) => `<tr><td><b>${esc(s.code)}</b></td><td>${esc(s.name)}</td><td>${esc((s.created_at || '').slice(0, 10))}</td><td>${relTime(s.last_seen)}</td>
-        <td><button class="danger" data-rotate="${esc(s.code)}">ออก token ใหม่</button></td></tr>`).join('')}</table>`
+    ? `<table><tr><th>รหัส</th><th>ชื่อ</th><th>สร้างเมื่อ</th><th>sync ล่าสุด</th></tr>
+      ${shops.map((s) => `<tr><td><b>${esc(s.code)}</b></td><td>${esc(s.name)}</td><td>${esc((s.created_at || '').slice(0, 10))}</td><td>${relTime(s.last_seen)}</td></tr>`).join('')}</table>`
     : '<div class="empty">ยังไม่มีสาขา</div>';
+  $('acc-shop').innerHTML = shops.map((s) => `<option value="${esc(s.code)}">${esc(s.name)} (${esc(s.code)})</option>`).join('');
+  await renderAccounts();
 }
 
-function showToken(title, code, token) {
-  $('sh-token').innerHTML = `<div class="token-box"><b>${esc(title)}</b>
-    <div>นำค่าด้านล่างไปใส่ในโปรแกรมที่ ตั้งค่า → ฐานข้อมูลกลาง · <b>token แสดงครั้งเดียว</b> ให้ copy เก็บไว้ตอนนี้</div>
-    Server URL<code>${esc(location.origin)}</code>
-    Token สาขา ${esc(code)}<code id="tok-val">${esc(token)}</code>
-    <button id="tok-copy">Copy token</button> <button id="tok-close">ปิด</button></div>`;
-  $('tok-copy').onclick = () => navigator.clipboard.writeText(token).then(() => toast('copy แล้ว'));
+async function renderAccounts() {
+  const { accounts } = await api('/accounts');
+  $('acc-table').innerHTML = accounts.length
+    ? `<table><tr><th>Username</th><th>สาขา</th><th>สร้างเมื่อ</th><th>สถานะ</th><th></th></tr>
+      ${accounts.map((a) => {
+        const locked = a.locked_until && new Date(a.locked_until) > new Date();
+        return `<tr><td><b>${esc(a.username)}</b></td><td>${esc(a.shop_name)} (${esc(a.shop_code)})</td>
+          <td>${esc((a.created_at || '').slice(0, 10))}</td>
+          <td>${locked ? '<span class="tag warn">ล็อกชั่วคราว</span>' : '<span class="tag ok">ใช้งานได้</span>'}</td>
+          <td class="num"><button data-reset="${esc(a.username)}">ตั้งรหัสใหม่</button> <button class="danger" data-del="${esc(a.username)}">ลบ</button></td></tr>`;
+      }).join('')}</table>`
+    : '<div class="empty">ยังไม่มีบัญชีสาขา</div>';
+}
+
+function showCreated(title, lines) {
+  $('sh-token').innerHTML = `<div class="token-box"><b>${esc(title)}</b>${lines.map((l) => `<div>${l}</div>`).join('')}
+    <button id="tok-close" style="margin-top:8px">ปิด</button></div>`;
   $('tok-close').onclick = () => ($('sh-token').innerHTML = '');
 }
 
-$('sh-table').addEventListener('click', async (e) => {
-  const b = e.target.closest('button[data-rotate]');
-  if (!b) return;
-  const code = b.dataset.rotate;
-  if (!confirm(`ออก token ใหม่ให้สาขา ${code}?\n\ntoken เดิมจะใช้ไม่ได้ทันที ทุกเครื่องในสาขานี้ต้องใส่ token ใหม่ ถึงจะ sync ได้อีก`)) return;
-  const { token } = await api(`/shops/${encodeURIComponent(code)}/token`, { method: 'POST' });
-  showToken(`ออก token ใหม่ให้สาขา ${code} แล้ว`, code, token);
+let resetUser = '';
+$('acc-table').addEventListener('click', async (e) => {
+  const r = e.target.closest('button[data-reset]');
+  const d = e.target.closest('button[data-del]');
+  if (r) {
+    resetUser = r.dataset.reset;
+    $('acc-dlg-title').textContent = `ตั้งรหัสผ่านใหม่ให้ ${resetUser}`;
+    $('acc-dlg-form').reset();
+    $('acc-dlg-err').textContent = '';
+    $('acc-dialog').showModal();
+  }
+  if (d) {
+    const u = d.dataset.del;
+    if (!confirm(`ลบบัญชี ${u}?\n\nเครื่องที่เชื่อมไว้แล้วยังใช้งานต่อได้ แต่จะใช้บัญชีนี้เชื่อมเครื่องใหม่ไม่ได้อีก`)) return;
+    await api(`/accounts/${encodeURIComponent(u)}`, { method: 'DELETE' });
+    toast(`ลบบัญชี ${u} แล้ว`);
+    renderAccounts().catch(() => {});
+  }
+});
+$('acc-dlg-cancel').addEventListener('click', () => $('acc-dialog').close());
+$('acc-dlg-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    await api(`/accounts/${encodeURIComponent(resetUser)}/password`, { method: 'POST', body: JSON.stringify({ password: $('acc-dlg-pass').value }) });
+    $('acc-dialog').close();
+    toast(`ตั้งรหัสใหม่ให้ ${resetUser} แล้ว`);
+    renderAccounts().catch(() => {});
+  } catch (err) {
+    $('acc-dlg-err').textContent = err.message;
+  }
+});
+
+$('acc-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = e.submitter || e.target.querySelector('button[type=submit]');
+  btn.disabled = true;
+  try {
+    const d = await api('/accounts', { method: 'POST', body: JSON.stringify({
+      shop_code: $('acc-shop').value, username: $('acc-user').value.trim(), password: $('acc-pass').value,
+    }) });
+    $('acc-user').value = $('acc-pass').value = '';
+    toast(`สร้างบัญชี ${d.username} ให้สาขา ${d.shop.name} แล้ว`);
+    await renderAccounts();
+  } catch {} finally {
+    btn.disabled = false;
+  }
 });
 
 $('sh-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const code = $('sh-code').value.trim().toUpperCase();
   const name = $('sh-name').value.trim();
-  const btn = e.submitter;
+  const username = $('sh-user').value.trim();
+  const password = $('sh-pass').value;
+  if ((username || password) && !(username && password)) return toast('ใส่ username และ password ของสาขาให้ครบ หรือเว้นว่างทั้งคู่', true);
+  const btn = e.submitter || e.target.querySelector('button[type=submit]');
   btn.disabled = true;
   try {
-    const d = await api('/shops', { method: 'POST', body: JSON.stringify({ code, name }) });
+    const d = await api('/shops', { method: 'POST', body: JSON.stringify({ code, name, username: username || undefined, password: password || undefined }) });
     $('sh-form').reset();
     await renderShops();
-    showToken(`สร้างสาขา ${d.shop.name} แล้ว`, d.shop.code, d.token);
+    showCreated(`สร้างสาขา ${d.shop.name} (${d.shop.code}) แล้ว`, d.username
+      ? [`บัญชีสาขา: <b>${esc(d.username)}</b> · ใช้เชื่อมเครื่องในโปรแกรมที่ ตั้งค่า → ฐานข้อมูลกลาง`]
+      : ['ยังไม่มีบัญชีสาขา · สร้างได้ที่การ์ด "บัญชีสาขา" หรือเชื่อมเครื่องด้วยบัญชีเจ้าของ']);
   } catch {} finally {
     btn.disabled = false;
   }
@@ -617,7 +697,7 @@ async function start() {
 $('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   $('login-err').textContent = '';
-  const btn = e.submitter;
+  const btn = e.submitter || e.target.querySelector('button[type=submit]');
   if (btn) btn.disabled = true;
   const res = await fetch('/api/admin/login', {
     method: 'POST',

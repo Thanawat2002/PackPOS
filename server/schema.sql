@@ -93,6 +93,7 @@ CREATE INDEX IF NOT EXISTS idx_movements_stock ON movements(shop_id, product_id)
 CREATE TABLE IF NOT EXISTS admin_users (
   username TEXT PRIMARY KEY,
   pass_hash TEXT NOT NULL,          -- pbkdf2$<iter>$<salt hex>$<hash hex>
+  shop_id TEXT,                     -- ว่าง = เจ้าของ, มีค่า = บัญชีของสาขานั้น
   failed_count INTEGER NOT NULL DEFAULT 0,
   locked_until TEXT,
   created_at TEXT NOT NULL,

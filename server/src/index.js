@@ -164,8 +164,13 @@ async function verifyPassword(password, stored) {
 
 const DUMMY_HASH = `pbkdf2$${PBKDF2_ITER}$${'00'.repeat(16)}$${'00'.repeat(32)}`;
 
-// ตรวจ username/password (ใช้ทั้งหน้าเว็บเจ้าของและการเชื่อมเครื่อง) → คืน null ถ้าผ่าน หรือ Response error
+// ตรวจ username/password (ใช้ทั้งหน้าเว็บเจ้าของและการเชื่อมเครื่อง) → { user } ถ้าผ่าน หรือ { error: Response }
 async function checkCredentials(env, username, password) {
+  const r = await checkCredentialsInner(env, username, password);
+  return r instanceof Response ? { error: r } : { user: r };
+}
+
+async function checkCredentialsInner(env, username, password) {
   if (!username || !password) return fail(400, 'กรอก username และ password');
   const user = await env.DB.prepare('SELECT * FROM admin_users WHERE username = ?').bind(username).first();
   const now = new Date();
@@ -188,14 +193,15 @@ async function checkCredentials(env, username, password) {
   if (user.failed_count || user.locked_until) {
     await env.DB.prepare('UPDATE admin_users SET failed_count = 0, locked_until = NULL WHERE username = ?').bind(username).run();
   }
-  return null;
+  return user;
 }
 
 async function adminLogin(req, env) {
   const body = await req.json().catch(() => ({}));
   const username = String(body.username || '').trim().toLowerCase();
-  const err = await checkCredentials(env, username, String(body.password || ''));
-  if (err) return err;
+  const { error, user } = await checkCredentials(env, username, String(body.password || ''));
+  if (error) return error;
+  if (user.shop_id) return fail(403, 'บัญชีนี้เป็นบัญชีของสาขา ใช้เชื่อมเครื่องในโปรแกรมเท่านั้น เข้าหน้าเจ้าของไม่ได้');
   const now = new Date();
   const token = randomToken();
   const expires = new Date(now.getTime() + SESSION_DAYS * 86400000).toISOString();
@@ -215,18 +221,22 @@ async function adminLogin(req, env) {
 async function deviceLogin(req, env) {
   const body = await req.json().catch(() => ({}));
   const username = String(body.username || '').trim().toLowerCase();
-  const err = await checkCredentials(env, username, String(body.password || ''));
-  if (err) return err;
+  const { error, user } = await checkCredentials(env, username, String(body.password || ''));
+  if (error) return error;
 
   const code = String(body.shop_code || '').trim().toUpperCase();
   if (!code) {
-    const { results } = await env.DB.prepare('SELECT code, name FROM shops ORDER BY code').all();
+    // บัญชีสาขาเห็นแค่สาขาของตัวเอง
+    const { results } = user.shop_id
+      ? await env.DB.prepare('SELECT code, name FROM shops WHERE id = ?').bind(user.shop_id).all()
+      : await env.DB.prepare('SELECT code, name FROM shops ORDER BY code').all();
     return json({ ok: true, shops: results });
   }
   const deviceId = String(body.device_id || '').trim();
   if (!/^[A-Za-z0-9-]{8,64}$/.test(deviceId)) return fail(400, 'device_id ไม่ถูกต้อง');
   const shop = await env.DB.prepare('SELECT id, code, name FROM shops WHERE code = ?').bind(code).first();
   if (!shop) return fail(404, `ไม่พบสาขา ${code}`);
+  if (user.shop_id && user.shop_id !== shop.id) return fail(403, 'บัญชีนี้เชื่อมได้เฉพาะสาขาของตัวเอง');
 
   const token = randomToken();
   const hash = await sha256(token);
@@ -299,16 +309,83 @@ async function adminCreateShop(req, env) {
   const name = String(body.name || '').trim();
   if (!/^[A-Z0-9]{2,6}$/.test(code)) return fail(400, 'code ต้องเป็น A-Z/0-9 ยาว 2-6 ตัว');
   if (!name) return fail(400, 'ต้องมี name');
+  const acc = body.username || body.password ? await validateAccount(env, body) : null;
+  if (acc instanceof Response) return acc;
+  if (await env.DB.prepare('SELECT 1 FROM shops WHERE code = ?').bind(code).first()) return fail(409, `รหัสสาขา ${code} มีอยู่แล้ว`);
   const token = randomToken();
   const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const stmts = [
+    env.DB.prepare('INSERT INTO shops (id, code, name, token_hash) VALUES (?, ?, ?, ?)').bind(id, code, name, await sha256(token)),
+  ];
+  if (acc) {
+    stmts.push(env.DB.prepare('INSERT INTO admin_users (username, pass_hash, shop_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(acc.username, await hashPassword(acc.password), id, now, now));
+  }
   try {
-    await env.DB.prepare('INSERT INTO shops (id, code, name, token_hash) VALUES (?, ?, ?, ?)')
-      .bind(id, code, name, await sha256(token)).run();
+    await env.DB.batch(stmts);
   } catch (e) {
-    return fail(409, `สร้างไม่ได้ (code ซ้ำ?): ${e.message}`);
+    return fail(409, `สร้างไม่ได้: ${e.message}`);
   }
   // token แสดงครั้งเดียว server เก็บแค่ hash
-  return json({ ok: true, shop: { id, code, name }, token });
+  return json({ ok: true, shop: { id, code, name }, token, username: acc?.username || null });
+}
+
+// ---------- บัญชีสาขา ----------
+const USERNAME_RE = /^[a-z0-9_.-]{3,32}$/;
+
+// ตรวจ username/password ของบัญชีใหม่ → { username, password } หรือ Response error
+async function validateAccount(env, body) {
+  const username = String(body.username || '').trim().toLowerCase();
+  const password = String(body.password || '');
+  if (!USERNAME_RE.test(username)) return fail(400, 'username ใช้ a-z 0-9 _ . - ยาว 3-32 ตัว');
+  if (password.length < 8) return fail(400, 'รหัสผ่านต้องยาวอย่างน้อย 8 ตัว');
+  if (await env.DB.prepare('SELECT 1 FROM admin_users WHERE username = ?').bind(username).first()) {
+    return fail(409, `username ${username} มีอยู่แล้ว`);
+  }
+  return { username, password };
+}
+
+async function adminListAccounts(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT u.username, s.code AS shop_code, s.name AS shop_name, u.created_at, u.locked_until
+     FROM admin_users u JOIN shops s ON s.id = u.shop_id ORDER BY s.code, u.username`
+  ).all();
+  return json({ ok: true, accounts: results });
+}
+
+async function adminCreateAccount(req, env) {
+  const body = await req.json().catch(() => ({}));
+  const shop = await env.DB.prepare('SELECT id, code, name FROM shops WHERE code = ?')
+    .bind(String(body.shop_code || '').trim().toUpperCase()).first();
+  if (!shop) return fail(404, 'ไม่พบสาขา');
+  const acc = await validateAccount(env, body);
+  if (acc instanceof Response) return acc;
+  const now = new Date().toISOString();
+  await env.DB.prepare('INSERT INTO admin_users (username, pass_hash, shop_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(acc.username, await hashPassword(acc.password), shop.id, now, now).run();
+  return json({ ok: true, username: acc.username, shop });
+}
+
+// แก้ได้เฉพาะบัญชีสาขา (บัญชีเจ้าของจัดการผ่าน scripts/add-admin.js)
+async function shopAccount(env, username) {
+  return env.DB.prepare('SELECT username FROM admin_users WHERE username = ? AND shop_id IS NOT NULL').bind(username).first();
+}
+
+async function adminResetAccountPassword(req, env, username) {
+  if (!(await shopAccount(env, username))) return fail(404, 'ไม่พบบัญชีสาขานี้');
+  const body = await req.json().catch(() => ({}));
+  const password = String(body.password || '');
+  if (password.length < 8) return fail(400, 'รหัสผ่านต้องยาวอย่างน้อย 8 ตัว');
+  await env.DB.prepare('UPDATE admin_users SET pass_hash = ?, failed_count = 0, locked_until = NULL, updated_at = ? WHERE username = ?')
+    .bind(await hashPassword(password), new Date().toISOString(), username).run();
+  return json({ ok: true });
+}
+
+async function adminDeleteAccount(env, username) {
+  if (!(await shopAccount(env, username))) return fail(404, 'ไม่พบบัญชีสาขานี้');
+  await env.DB.prepare('DELETE FROM admin_users WHERE username = ?').bind(username).run();
+  return json({ ok: true });
 }
 
 async function adminRotateToken(env, code) {
@@ -411,6 +488,11 @@ async function route(req, env) {
         if (path === '/api/admin/shops' && req.method === 'POST') return adminCreateShop(req, env);
         const m = path.match(/^\/api\/admin\/shops\/([A-Za-z0-9]+)\/token$/);
         if (m && req.method === 'POST') return adminRotateToken(env, m[1]);
+        if (path === '/api/admin/accounts' && req.method === 'GET') return adminListAccounts(env);
+        if (path === '/api/admin/accounts' && req.method === 'POST') return adminCreateAccount(req, env);
+        const ac = path.match(/^\/api\/admin\/accounts\/([a-z0-9_.-]{3,32})(\/password)?$/);
+        if (ac && ac[2] && req.method === 'POST') return adminResetAccountPassword(req, env, ac[1]);
+        if (ac && !ac[2] && req.method === 'DELETE') return adminDeleteAccount(env, ac[1]);
         if (req.method === 'GET' && path === '/api/admin/summary') return adminSummary(env, url);
         if (req.method === 'GET' && path === '/api/admin/stock') return adminStock(env);
         if (req.method === 'GET' && path === '/api/admin/sales') return adminSales(env, url);

@@ -833,6 +833,16 @@ async function syncCall(fn, ...args) {
   return res.data;
 }
 
+async function connectShop(cred, shopCode, btn) {
+  btn.textContent = 'กำลังเชื่อมต่อ…';
+  const shop = await syncCall('syncConnect', { ...cred, shop_code: shopCode });
+  toast(`เชื่อมต่อสาขา ${shop.name} แล้ว · เครื่องที่ ${shop.device_no}`);
+  $('sync-pass').value = '';
+  await Promise.all([loadProducts(), loadStaff()]);
+  await renderSettings(); // ตั้งค่าร้าน/พนักงานของสาขานี้อาจมาจาก server
+  refreshBrand();
+}
+
 $('sync-login').addEventListener('submit', async (e) => {
   e.preventDefault();
   const btn = $('sync-connect');
@@ -841,10 +851,13 @@ $('sync-login').addEventListener('submit', async (e) => {
   if (!cred.username || !cred.password) return ($('sync-err').textContent = 'กรอก username และ password');
   btn.disabled = true;
   try {
+    let shopCode = $('sync-shop-select').value;
     if ($('sync-shop-row').hidden) {
       btn.textContent = 'กำลังเข้าสู่ระบบ…';
       const shops = await syncCall('syncShops', cred);
       if (!shops.length) throw new Error('ยังไม่มีสาขา ให้สร้างสาขาในหน้าเว็บเจ้าของก่อน');
+      // บัญชีสาขาเห็นสาขาเดียว → เชื่อมต่อทันที ไม่ต้องเลือก
+      if (shops.length === 1) return await connectShop(cred, shops[0].code, btn);
       $('sync-shop-select').innerHTML = shops.map((s) => `<option value="${esc(s.code)}">${esc(s.name)} (${esc(s.code)})</option>`).join('');
       $('sync-shop-row').hidden = false;
       $('sync-back').hidden = false;
@@ -852,13 +865,7 @@ $('sync-login').addEventListener('submit', async (e) => {
       btn.textContent = 'เชื่อมต่อสาขานี้';
       $('sync-shop-select').focus();
     } else {
-      btn.textContent = 'กำลังเชื่อมต่อ…';
-      const shop = await syncCall('syncConnect', { ...cred, shop_code: $('sync-shop-select').value });
-      toast(`เชื่อมต่อสาขา ${shop.name} แล้ว · เครื่องที่ ${shop.device_no}`);
-      $('sync-pass').value = '';
-      await Promise.all([loadProducts(), loadStaff()]);
-      await renderSettings(); // ตั้งค่าร้าน/พนักงานของสาขานี้อาจมาจาก server
-      refreshBrand();
+      await connectShop(cred, shopCode, btn);
     }
   } catch (err) {
     $('sync-err').textContent = err.message;
