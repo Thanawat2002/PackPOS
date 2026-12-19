@@ -188,5 +188,10 @@ nav .version { margin-top: auto; padding: 8px 12px; font-size: 12px; color: #7b8
 nav .sync-status { margin-top: auto; padding: 8px 12px; font-size: 13px; color: #cbd2d9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
 nav .sync-status + .version { margin-top: 0; padding-top: 0; }
 nav .sync-status.error, nav .sync-status.offline { color: #fca5a5; }
+
+/* อัปเดตโปรแกรม */
+nav .update-btn { background: #0e9f6e; color: #fff; text-align: center; white-space: pre-line; font-size: 13px; line-height: 1.35; margin-top: 4px; }
+nav .update-btn:hover { background: #057a55; color: #fff; }
+#update-detail { margin-bottom: 4px; }
 .sync-shop { background: #def7ec; color: #03543f; border-radius: 8px; padding: 8px 12px; }
 #sync-form { max-width: none; padding: 0; }

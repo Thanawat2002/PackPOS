@@ -15,14 +15,27 @@ npm start
 
 ## Build installer สำหรับ Windows
 
-ให้ build บนเครื่อง Windows (เพื่อให้ `better-sqlite3` ได้ binary ที่ตรงกับ Windows)
+build บน Mac ได้ (cross-build) หรือบน Windows ก็ได้
 
 ```bash
 npm install
 npm run dist:win
 ```
 
-จะได้ไฟล์ติดตั้งที่ `dist/PackPOS Setup x.x.x.exe`
+จะได้ไฟล์ติดตั้งที่ `dist/PackPOS-Setup-x.x.x.exe` และ `dist/latest.yml`
+
+## ปล่อยเวอร์ชันใหม่ (อัปเดตอัตโนมัติ)
+
+1. แก้ `version` ใน `package.json` (เช่น 1.3.0 → 1.3.1) แล้ว commit + push
+2. รัน (ต้อง login `gh` ไว้แล้ว)
+
+```bash
+npm run release -- "สิ่งที่เปลี่ยนในเวอร์ชันนี้"
+```
+
+คำสั่งนี้จะ build แล้วสร้าง GitHub Release พร้อมไฟล์ `.exe`, `.blockmap` และ `latest.yml`
+
+เครื่องหน้าร้านที่ลงเวอร์ชัน 1.3.0 ขึ้นไป จะเช็คเวอร์ชันใหม่ตอนเปิดโปรแกรมและทุก 4 ชั่วโมง ดาวน์โหลดอยู่เบื้องหลัง แล้วขึ้นปุ่มสีเขียว "อัปเดต vX.X.X" ที่เมนูซ้าย กดแล้วโปรแกรมจะรีสตาร์ทและติดตั้งเอง ถ้าไม่กด จะติดตั้งตอนปิดโปรแกรม
 
 ## ตั้งค่าเครื่องพิมพ์ Z58B
 

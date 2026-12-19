@@ -4,6 +4,7 @@ const fs = require('fs');
 const db = require('./db');
 const { buildSlip, buildReceipt } = require('./slip');
 const sync = require('./sync');
+const updater = require('./updater');
 
 // เปลี่ยนชื่อโปรแกรมจาก Box Stock เป็น PackPOS แล้ว แต่ยังใช้โฟลเดอร์ข้อมูลเดิม
 // เพื่อให้ติดตั้งทับแล้วข้อมูลเดิมยังอยู่ (เลือกโฟลเดอร์ที่มี stock.db อยู่แล้วก่อน)
@@ -125,6 +126,9 @@ handle('sales:print', (id, preview) => {
 });
 
 handle('app:version', () => require('./package.json').version);
+handle('update:status', () => updater.status());
+handle('update:check', () => updater.check());
+handle('update:install', () => updater.install());
 handle('settings:get', () => db.getSettings());
 handle('staff:list', () => db.listStaff());
 handle('staff:save', write((names) => db.saveStaff(names)));
@@ -188,9 +192,11 @@ app.whenReady().then(() => {
   db.open(dbFile());
   createWindow();
   sync.init((st) => win && !win.isDestroyed() && win.webContents.send('sync:status', st));
+  updater.init((st) => win && !win.isDestroyed() && win.webContents.send('update:status', st));
 });
 
 app.on('window-all-closed', () => {
+  updater.stop();
   sync.stop();
   db.close();
   app.quit();

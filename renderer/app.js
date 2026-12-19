@@ -830,6 +830,43 @@ $('sync-form').addEventListener('submit', async (e) => {
 $('sync-now').addEventListener('click', () => call('syncNow').catch(() => {}));
 call('syncStatus').then(renderSyncStatus);
 
+// ---------- อัปเดตโปรแกรม ----------
+let appVersion = '';
+function renderUpdate(st) {
+  const ready = st.state === 'ready';
+  const btn = $('update-btn');
+  btn.hidden = !ready;
+  btn.textContent = ready ? `⬆️ อัปเดต v${st.version}\nกดเพื่อรีสตาร์ท` : '';
+  $('update-install').hidden = !ready;
+  const text = {
+    dev: 'โหมดพัฒนา (เช็คอัปเดตเฉพาะโปรแกรมที่ติดตั้งบน Windows)',
+    idle: 'ยังไม่ได้เช็ค',
+    checking: 'กำลังเช็คเวอร์ชันใหม่…',
+    latest: '✅ เป็นเวอร์ชันล่าสุดแล้ว',
+    downloading: `⬇️ กำลังดาวน์โหลด v${st.version} · ${st.percent || 0}%`,
+    ready: `🟢 v${st.version} ดาวน์โหลดเสร็จแล้ว กดรีสตาร์ทเพื่อติดตั้ง (หรือจะติดตั้งเองตอนปิดโปรแกรม)`,
+    error: `⚠️ เช็คอัปเดตไม่สำเร็จ: ${st.error || ''}`,
+  }[st.state] || '';
+  const checked = st.checked_at ? ` · เช็คล่าสุด ${new Date(st.checked_at).toLocaleString('th-TH')}` : '';
+  $('update-detail').innerHTML = `เวอร์ชันปัจจุบัน <b>v${esc(appVersion)}</b> · ${esc(text)}${esc(checked)}`;
+  $('update-check').disabled = st.state === 'dev' || st.state === 'checking' || st.state === 'downloading';
+}
+
+async function installUpdate() {
+  const st = await call('updateStatus');
+  if (st.state !== 'ready') return;
+  if (!confirm(`ติดตั้ง PackPOS v${st.version} ตอนนี้?\n\nโปรแกรมจะปิดแล้วเปิดใหม่เองภายในไม่กี่วินาที\nข้อมูลและรายการรอ sync ไม่หาย`)) return;
+  await call('updateInstall');
+}
+$('update-btn').addEventListener('click', () => installUpdate().catch(() => {}));
+$('update-install').addEventListener('click', () => installUpdate().catch(() => {}));
+$('update-check').addEventListener('click', () => call('updateCheck').then(renderUpdate).catch(() => {}));
+window.api.onUpdateStatus(renderUpdate);
+
 refreshBrand();
-call('getVersion').then((v) => ($('app-version').textContent = `v${v}`));
+call('getVersion').then((v) => {
+  appVersion = v;
+  $('app-version').textContent = `v${v}`;
+  return call('updateStatus').then(renderUpdate);
+});
 go('sell').then(() => $('sell-search').focus());

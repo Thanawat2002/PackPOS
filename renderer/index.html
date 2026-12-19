@@ -17,6 +17,7 @@
     <button data-page="settings">ตั้งค่า</button>
     <div class="sync-status" id="sync-status" title=""></div>
     <div class="version" id="app-version"></div>
+    <button class="update-btn" id="update-btn" hidden></button>
   </nav>
 
   <main>
@@ -204,6 +205,15 @@
           <button type="submit" class="primary">เพิ่ม</button>
         </form>
         <div id="staff-list" class="chips"></div>
+      </div>
+      <div class="card form">
+        <h2>เวอร์ชันโปรแกรม</h2>
+        <p class="hint">โปรแกรมเช็คเวอร์ชันใหม่เองตอนเปิดและทุก 4 ชั่วโมง ดาวน์โหลดเบื้องหลัง แล้วติดตั้งตอนกดรีสตาร์ท หรือตอนปิดโปรแกรม · ข้อมูลในเครื่องไม่หาย</p>
+        <div id="update-detail"></div>
+        <div class="btns">
+          <button type="button" id="update-check">เช็คอัปเดต</button>
+          <button type="button" class="primary" id="update-install" hidden>รีสตาร์ทเพื่ออัปเดต</button>
+        </div>
       </div>
       <div class="card form">
         <h2>สำรองข้อมูล</h2>
