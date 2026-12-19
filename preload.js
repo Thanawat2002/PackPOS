@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('api', {
   saveStaff: call('staff:save'),
   syncStatus: call('sync:status'),
   syncConfig: call('sync:config'),
+  syncShops: call('sync:shops'),
   syncConnect: call('sync:connect'),
   syncNow: call('sync:now'),
   onSyncStatus: (cb) => ipcRenderer.on('sync:status', (_e, st) => cb(st)),

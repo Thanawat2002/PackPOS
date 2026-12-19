@@ -1,6 +1,10 @@
 // Sync แบบ offline-first: ข้อมูลหลักอยู่ใน SQLite ในเครื่องเสมอ
 // มีเน็ตเมื่อไหร่ → ส่งคิว (outbox) ขึ้น server แล้วดึงของเครื่องอื่นลงมา
+const { randomUUID } = require('crypto');
 const db = require('./db');
+
+// server กลางของ PackPOS (เปลี่ยนตอนทดสอบได้ด้วย env PACKPOS_SERVER)
+const SERVER_URL = process.env.PACKPOS_SERVER || 'https://box-stock-sync.fippo.workers.dev';
 
 const INTERVAL_MS = 30_000; // sync ตามรอบ
 const KICK_DELAY_MS = 2_000; // หลังบันทึกข้อมูล รอสักพักแล้ว sync (รวมหลายรายการในรอบเดียว)
@@ -34,13 +38,13 @@ function emit(extra = {}) {
 }
 
 async function api(cfg, path, body) {
-  const base = String(cfg.server_url || '').trim().replace(/\/+$/, '');
+  const base = String(cfg.server_url || SERVER_URL).trim().replace(/\/+$/, '');
   if (!/^https?:\/\//.test(base)) throw Object.assign(new Error('URL ต้องขึ้นต้นด้วย http:// หรือ https://'), { fatal: true });
   let res;
   try {
     res = await fetch(`${base}/api${path}`, {
       method: body ? 'POST' : 'GET',
-      headers: { authorization: `Bearer ${cfg.token}`, 'content-type': 'application/json' },
+      headers: { ...(cfg.token ? { authorization: `Bearer ${cfg.token}` } : {}), 'content-type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
@@ -52,23 +56,34 @@ async function api(cfg, path, body) {
   return data;
 }
 
-/** ตรวจ token กับ server แล้วผูกเครื่องนี้กับร้าน */
-async function connect({ server_url, token, device_no }) {
-  const cfg = { server_url: String(server_url || '').trim(), token: String(token || '').trim() };
-  if (!cfg.server_url || !cfg.token) throw new Error('กรุณาใส่ URL และ token');
-  const dev = String(device_no || '1').trim();
-  if (!/^[0-9]{1,2}$/.test(dev)) throw new Error('เลขเครื่องต้องเป็นตัวเลข 1-99');
+/** login ด้วยบัญชีเจ้าของ → รายชื่อสาขาให้เลือก (ยังไม่ผูกเครื่อง) */
+async function listShops({ username, password }) {
+  const { shops } = await api({ server_url: SERVER_URL }, '/device/login', { username, password });
+  return shops;
+}
 
-  const { shop } = await api(cfg, '/me');
+/**
+ * login แล้วผูกเครื่องนี้กับสาขา: server ออกกุญแจเครื่อง + เลขเครื่องให้
+ * เก็บแค่กุญแจเครื่อง ไม่เก็บรหัสผ่าน
+ */
+async function connect({ username, password, shop_code }) {
+  if (!username || !password) throw new Error('กรอก username และ password');
+  if (!shop_code) throw new Error('เลือกสาขา');
   const current = db.getSyncConfig();
-  if (current.shop_id && current.shop_id !== shop.id) {
-    throw new Error(`เครื่องนี้ผูกกับร้าน ${current.shop_label} (${current.shop_code}) อยู่แล้ว ใช้ token ของร้านอื่นไม่ได้`);
+  if (current.shop_code && current.shop_code !== shop_code) {
+    throw new Error(`เครื่องนี้ผูกกับสาขา ${current.shop_label} (${current.shop_code}) อยู่แล้ว เปลี่ยนสาขาไม่ได้`);
   }
-  db.setSyncConfig({ ...cfg, device_no: dev, last_error: '' });
-  db.attachShop(shop);
+  let deviceId = current.device_id;
+  if (!deviceId) {
+    deviceId = randomUUID();
+    db.setSyncConfig({ device_id: deviceId });
+  }
+  const res = await api({ server_url: SERVER_URL }, '/device/login', { username, password, shop_code, device_id: deviceId });
+  db.setSyncConfig({ server_url: SERVER_URL, token: res.token, device_no: String(res.device_no), last_error: '' });
+  db.attachShop(res.shop);
   start();
   await syncNow();
-  return shop;
+  return { ...res.shop, device_no: res.device_no };
 }
 
 async function pushAll(cfg) {
@@ -151,4 +166,4 @@ const getStatus = () => {
   return { ...status };
 };
 
-module.exports = { init, connect, syncNow, kick, stop, getStatus };
+module.exports = { init, listShops, connect, syncNow, kick, stop, getStatus };

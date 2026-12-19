@@ -515,6 +515,7 @@ function getSyncConfig() {
     server_url: local('server_url'),
     token: local('token'),
     device_no: local('device_no', '1'),
+    device_id: local('device_id'),
     shop_id: local('shop_id'),
     shop_code: local('shop_code'),
     shop_label: local('shop_label'),
@@ -525,7 +526,7 @@ function getSyncConfig() {
 
 function setSyncConfig(cfg) {
   db.transaction(() => {
-    for (const k of ['server_url', 'token', 'device_no', 'last_sync', 'last_error']) if (k in cfg) setLocal(k, cfg[k]);
+    for (const k of ['server_url', 'token', 'device_no', 'device_id', 'last_sync', 'last_error']) if (k in cfg) setLocal(k, cfg[k]);
   })();
 }
 

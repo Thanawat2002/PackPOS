@@ -183,16 +183,20 @@
       </form>
       <div class="card form">
         <h2>ฐานข้อมูลกลาง (sync หลายสาขา)</h2>
-        <p class="hint">ข้อมูลเก็บในเครื่องเสมอ เน็ตหลุดก็ขายต่อได้ เมื่อมีเน็ตจะ sync ขึ้น server เอง · ขอ URL และ token ของสาขาจากเจ้าของระบบ</p>
-        <div id="sync-shop" class="sync-shop" hidden></div>
-        <form id="sync-form" class="form">
-          <label>Server URL <input id="sync-url" placeholder="https://box-stock-sync.xxx.workers.dev" autocomplete="off"></label>
-          <label>Token ของสาขา <input id="sync-token" type="password" autocomplete="off"></label>
-          <label>เลขเครื่อง <input id="sync-device" type="number" min="1" max="99" value="1">
-            <span class="hint">เครื่องในสาขาเดียวกันต้องใช้เลขไม่ซ้ำกัน (ใช้นำหน้าเลขบิล เช่น SM1-R-000001)</span></label>
+        <p class="hint">ข้อมูลเก็บในเครื่องเสมอ เน็ตหลุดก็ขายต่อได้ เมื่อมีเน็ตจะ sync ขึ้น server เอง</p>
+        <div id="sync-connected" hidden>
+          <div id="sync-shop" class="sync-shop"></div>
+          <div class="btns"><button type="button" id="sync-now">Sync ตอนนี้</button></div>
+        </div>
+        <form id="sync-login" class="form" hidden>
+          <p class="hint">เข้าสู่ระบบด้วยบัญชีเจ้าของ (บัญชีเดียวกับหน้าเว็บเจ้าของ) ครั้งเดียวต่อเครื่อง · โปรแกรมไม่เก็บรหัสผ่าน</p>
+          <label>Username <input id="sync-user" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+          <label>Password <input id="sync-pass" type="password" autocomplete="current-password"></label>
+          <label id="sync-shop-row" hidden>สาขาของเครื่องนี้ <select id="sync-shop-select"></select></label>
+          <div class="err" id="sync-err" role="alert"></div>
           <div class="btns">
-            <button type="submit" class="primary" id="sync-connect">เชื่อมต่อ</button>
-            <button type="button" id="sync-now">Sync ตอนนี้</button>
+            <button type="submit" class="primary" id="sync-connect">เข้าสู่ระบบ</button>
+            <button type="button" id="sync-back" hidden>เปลี่ยนบัญชี</button>
           </div>
         </form>
         <div id="sync-detail" class="hint"></div>

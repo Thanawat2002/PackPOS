@@ -49,10 +49,17 @@ function bearer(req) {
   return h.startsWith('Bearer ') ? h.slice(7).trim() : '';
 }
 
+// รับได้ 2 แบบ: token ของสาขา (แบบเดิม) หรือกุญแจเครื่องที่ได้จาก /api/device/login
 async function authShop(req, env) {
   const token = bearer(req);
   if (!token) return null;
-  return env.DB.prepare('SELECT id, code, name, last_seen FROM shops WHERE token_hash = ?').bind(await sha256(token)).first();
+  const hash = await sha256(token);
+  return (
+    (await env.DB.prepare('SELECT id, code, name, last_seen FROM shops WHERE token_hash = ?').bind(hash).first()) ||
+    (await env.DB.prepare(
+      'SELECT s.id, s.code, s.name, s.last_seen FROM devices d JOIN shops s ON s.id = d.shop_id WHERE d.token_hash = ?'
+    ).bind(hash).first())
+  );
 }
 
 // บันทึกว่าสาขาติดต่อเข้ามาล่าสุดเมื่อไหร่ (เขียนไม่เกินทุก 2 นาที เพื่อประหยัดโควต้าเขียน)
@@ -157,10 +164,8 @@ async function verifyPassword(password, stored) {
 
 const DUMMY_HASH = `pbkdf2$${PBKDF2_ITER}$${'00'.repeat(16)}$${'00'.repeat(32)}`;
 
-async function adminLogin(req, env) {
-  const body = await req.json().catch(() => ({}));
-  const username = String(body.username || '').trim().toLowerCase();
-  const password = String(body.password || '');
+// ตรวจ username/password (ใช้ทั้งหน้าเว็บเจ้าของและการเชื่อมเครื่อง) → คืน null ถ้าผ่าน หรือ Response error
+async function checkCredentials(env, username, password) {
   if (!username || !password) return fail(400, 'กรอก username และ password');
   const user = await env.DB.prepare('SELECT * FROM admin_users WHERE username = ?').bind(username).first();
   const now = new Date();
@@ -180,15 +185,73 @@ async function adminLogin(req, env) {
     }
     return fail(401, 'username หรือ password ไม่ถูกต้อง');
   }
+  if (user.failed_count || user.locked_until) {
+    await env.DB.prepare('UPDATE admin_users SET failed_count = 0, locked_until = NULL WHERE username = ?').bind(username).run();
+  }
+  return null;
+}
+
+async function adminLogin(req, env) {
+  const body = await req.json().catch(() => ({}));
+  const username = String(body.username || '').trim().toLowerCase();
+  const err = await checkCredentials(env, username, String(body.password || ''));
+  if (err) return err;
+  const now = new Date();
   const token = randomToken();
   const expires = new Date(now.getTime() + SESSION_DAYS * 86400000).toISOString();
   await env.DB.batch([
-    env.DB.prepare('UPDATE admin_users SET failed_count = 0, locked_until = NULL WHERE username = ?').bind(username),
     env.DB.prepare('DELETE FROM admin_sessions WHERE expires_at < ?').bind(now.toISOString()),
     env.DB.prepare('INSERT INTO admin_sessions (token_hash, username, expires_at, created_at) VALUES (?, ?, ?, ?)')
       .bind(await sha256(token), username, expires, now.toISOString()),
   ]);
   return json({ ok: true, token, username, expires_at: expires });
+}
+
+/**
+ * เชื่อมเครื่องหน้าร้านด้วยบัญชีเจ้าของ
+ * - ไม่ส่ง shop_code → คืนรายชื่อสาขาให้เลือก
+ * - ส่ง shop_code + device_id → ออกกุญแจเครื่องใหม่ + เลขเครื่อง (เครื่องเดิมได้เลขเดิม)
+ */
+async function deviceLogin(req, env) {
+  const body = await req.json().catch(() => ({}));
+  const username = String(body.username || '').trim().toLowerCase();
+  const err = await checkCredentials(env, username, String(body.password || ''));
+  if (err) return err;
+
+  const code = String(body.shop_code || '').trim().toUpperCase();
+  if (!code) {
+    const { results } = await env.DB.prepare('SELECT code, name FROM shops ORDER BY code').all();
+    return json({ ok: true, shops: results });
+  }
+  const deviceId = String(body.device_id || '').trim();
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(deviceId)) return fail(400, 'device_id ไม่ถูกต้อง');
+  const shop = await env.DB.prepare('SELECT id, code, name FROM shops WHERE code = ?').bind(code).first();
+  if (!shop) return fail(404, `ไม่พบสาขา ${code}`);
+
+  const token = randomToken();
+  const hash = await sha256(token);
+  const existing = await env.DB.prepare('SELECT shop_id, device_no FROM devices WHERE id = ?').bind(deviceId).first();
+  let deviceNo;
+  if (existing) {
+    if (existing.shop_id !== shop.id) return fail(409, 'เครื่องนี้เคยเชื่อมกับสาขาอื่นแล้ว');
+    deviceNo = existing.device_no;
+    await env.DB.prepare('UPDATE devices SET token_hash = ?, created_by = ? WHERE id = ?').bind(hash, username, deviceId).run();
+  } else {
+    // เลขถัดไปของสาขานี้ (UNIQUE กันชนกันถ้ามี 2 เครื่องเชื่อมพร้อมกัน → ลองใหม่)
+    for (let attempt = 0; ; attempt++) {
+      const row = await env.DB.prepare('SELECT COALESCE(MAX(device_no), 0) + 1 AS n FROM devices WHERE shop_id = ?').bind(shop.id).first();
+      deviceNo = row.n;
+      if (deviceNo > 99) return fail(400, 'สาขานี้มีเครื่องครบ 99 เครื่องแล้ว');
+      try {
+        await env.DB.prepare('INSERT INTO devices (id, shop_id, device_no, token_hash, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+          .bind(deviceId, shop.id, deviceNo, hash, username, new Date().toISOString()).run();
+        break;
+      } catch (e) {
+        if (attempt >= 3 || !/UNIQUE/i.test(String(e.message))) throw e;
+      }
+    }
+  }
+  return json({ ok: true, token, device_no: deviceNo, shop });
 }
 
 // คืนชื่อผู้ใช้ ('' = เข้าด้วย ADMIN_TOKEN) หรือ null ถ้าไม่มีสิทธิ์
@@ -335,6 +398,7 @@ async function route(req, env) {
       }
       if (path === '/favicon.ico') return new Response(null, { status: 204 });
       if (path === '/api/health') return json({ ok: true });
+      if (path === '/api/device/login' && req.method === 'POST') return deviceLogin(req, env);
 
       if (path.startsWith('/api/admin/')) {
         if (path === '/api/admin/login' && req.method === 'POST') return adminLogin(req, env);

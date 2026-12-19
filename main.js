@@ -13,6 +13,8 @@ if (app.isPackaged) {
   const dirs = ['box-stock', 'Box Stock'].map((d) => path.join(appData, d));
   app.setPath('userData', dirs.find((d) => fs.existsSync(path.join(d, 'stock.db'))) || dirs[0]);
 }
+// ใช้ตอนทดสอบ: แยกโฟลเดอร์ข้อมูลไม่ให้ปนกับข้อมูลเดิม
+if (process.env.PACKPOS_DATA_DIR) app.setPath('userData', process.env.PACKPOS_DATA_DIR);
 const dbFile = () => path.join(app.getPath('userData'), 'stock.db');
 let win;
 
@@ -136,10 +138,11 @@ handle('settings:save', write((s) => db.saveSettings(s)));
 
 handle('sync:status', () => sync.getStatus());
 handle('sync:config', () => {
-  const { server_url, device_no, shop_code, shop_label, token } = db.getSyncConfig();
-  return { server_url, device_no, shop_code, shop_label, has_token: Boolean(token) };
+  const { device_no, shop_code, shop_label, token } = db.getSyncConfig();
+  return { device_no, shop_code, shop_label, connected: Boolean(token && shop_code) };
 });
-handle('sync:connect', (cfg) => sync.connect({ ...cfg, token: cfg.token || db.getSyncConfig().token }));
+handle('sync:shops', (cred) => sync.listShops(cred));
+handle('sync:connect', (req) => sync.connect(req));
 handle('sync:now', () => sync.syncNow());
 handle('printers:list', async () => (await win.webContents.getPrintersAsync()).map((p) => p.name));
 handle('print:test', () =>

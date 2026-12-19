@@ -256,7 +256,11 @@ dialog.done button { width: 100%; }
 .chip button { border: 0; background: none; color: var(--danger-text); padding: 0 8px; min-height: 26px; font-size: 16px; line-height: 1; border-radius: 999px; }
 .chip button:hover { background: var(--danger-soft); }
 .sync-shop { background: var(--accent-soft); color: var(--accent-text); border-radius: var(--radius-sm); padding: 8px 12px; }
-#sync-form { max-width: none; padding: 0; }
+#sync-login { max-width: 420px; padding: 0; }
+#sync-connected { display: flex; flex-direction: column; gap: 10px; }
+#sync-connected[hidden] { display: none !important; }
+.err { color: var(--danger-text); font-size: 14px; min-height: 0; }
+.err:empty { display: none; }
 #update-detail { margin-bottom: 4px; }
 
 @media (prefers-reduced-motion: reduce) {

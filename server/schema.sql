@@ -106,3 +106,14 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_user ON admin_sessions(username);
+
+-- เครื่องหน้าร้าน: เชื่อมด้วย username/password แล้วได้กุญแจประจำเครื่อง + เลขเครื่องอัตโนมัติ
+CREATE TABLE IF NOT EXISTS devices (
+  id TEXT PRIMARY KEY,              -- device_id ที่โปรแกรมสร้างเอง (UUID)
+  shop_id TEXT NOT NULL,
+  device_no INTEGER NOT NULL,
+  token_hash TEXT UNIQUE,           -- sha256 ของกุญแจเครื่อง (NULL = เลขที่จองไว้)
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  UNIQUE (shop_id, device_no)
+);

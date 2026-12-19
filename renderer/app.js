@@ -806,34 +806,63 @@ window.api.onSyncStatus(async (st) => {
 
 async function renderSyncSettings() {
   const cfg = await call('syncConfig');
-  $('sync-url').value = cfg.server_url;
-  $('sync-device').value = cfg.device_no || '1';
-  $('sync-token').value = '';
-  $('sync-token').placeholder = cfg.has_token ? '•••••• (ใส่ใหม่เฉพาะตอนเปลี่ยน token)' : '';
-  $('sync-shop').hidden = !cfg.shop_code;
-  $('sync-shop').innerHTML = cfg.shop_code ? `เชื่อมต่อกับสาขา <b>${esc(cfg.shop_label)}</b> (รหัส ${esc(cfg.shop_code)}) · เครื่องที่ ${esc(cfg.device_no)}` : '';
-  $('sync-connect').textContent = cfg.shop_code ? 'บันทึก / เชื่อมต่อใหม่' : 'เชื่อมต่อ';
+  $('sync-connected').hidden = !cfg.connected;
+  $('sync-login').hidden = cfg.connected;
+  $('sync-shop').innerHTML = cfg.connected
+    ? `เชื่อมต่อกับสาขา <b>${esc(cfg.shop_label)}</b> (รหัส ${esc(cfg.shop_code)}) · เครื่องที่ ${esc(cfg.device_no)} · เลขบิล ${esc(cfg.shop_code + cfg.device_no)}-R-…`
+    : '';
+  if (!cfg.connected) resetSyncLogin();
   renderSyncStatus(await call('syncStatus'));
 }
 
-$('sync-form').addEventListener('submit', async (e) => {
+// ขั้น 1: username/password → รายชื่อสาขา · ขั้น 2: เลือกสาขา → เชื่อมต่อ
+function resetSyncLogin() {
+  $('sync-pass').value = '';
+  $('sync-err').textContent = '';
+  $('sync-shop-row').hidden = true;
+  $('sync-back').hidden = true;
+  $('sync-user').disabled = $('sync-pass').disabled = false;
+  $('sync-connect').textContent = 'เข้าสู่ระบบ';
+}
+$('sync-back').addEventListener('click', resetSyncLogin);
+
+// ใช้ window.api ตรงๆ เพื่อแสดง error ใต้ฟอร์ม แทน toast
+async function syncCall(fn, ...args) {
+  const res = await window.api[fn](...args);
+  if (!res.ok) throw new Error(res.error);
+  return res.data;
+}
+
+$('sync-login').addEventListener('submit', async (e) => {
   e.preventDefault();
   const btn = $('sync-connect');
+  const cred = { username: $('sync-user').value.trim(), password: $('sync-pass').value };
+  $('sync-err').textContent = '';
+  if (!cred.username || !cred.password) return ($('sync-err').textContent = 'กรอก username และ password');
   btn.disabled = true;
   try {
-    const cfg = await call('syncConfig');
-    const token = $('sync-token').value.trim();
-    if (!token && !cfg.has_token) return toast('กรุณาใส่ token', true);
-    const shop = await call('syncConnect', {
-      server_url: $('sync-url').value,
-      token: token || undefined,
-      device_no: $('sync-device').value,
-    });
-    toast(`เชื่อมต่อสาขา ${shop.name} แล้ว`);
-    await Promise.all([loadProducts(), loadStaff()]);
-    await renderSettings(); // ตั้งค่าร้าน/พนักงานของสาขานี้อาจมาจาก server
-    refreshBrand();
-  } catch {
+    if ($('sync-shop-row').hidden) {
+      btn.textContent = 'กำลังเข้าสู่ระบบ…';
+      const shops = await syncCall('syncShops', cred);
+      if (!shops.length) throw new Error('ยังไม่มีสาขา ให้สร้างสาขาในหน้าเว็บเจ้าของก่อน');
+      $('sync-shop-select').innerHTML = shops.map((s) => `<option value="${esc(s.code)}">${esc(s.name)} (${esc(s.code)})</option>`).join('');
+      $('sync-shop-row').hidden = false;
+      $('sync-back').hidden = false;
+      $('sync-user').disabled = $('sync-pass').disabled = true;
+      btn.textContent = 'เชื่อมต่อสาขานี้';
+      $('sync-shop-select').focus();
+    } else {
+      btn.textContent = 'กำลังเชื่อมต่อ…';
+      const shop = await syncCall('syncConnect', { ...cred, shop_code: $('sync-shop-select').value });
+      toast(`เชื่อมต่อสาขา ${shop.name} แล้ว · เครื่องที่ ${shop.device_no}`);
+      $('sync-pass').value = '';
+      await Promise.all([loadProducts(), loadStaff()]);
+      await renderSettings(); // ตั้งค่าร้าน/พนักงานของสาขานี้อาจมาจาก server
+      refreshBrand();
+    }
+  } catch (err) {
+    $('sync-err').textContent = err.message;
+    btn.textContent = $('sync-shop-row').hidden ? 'เข้าสู่ระบบ' : 'เชื่อมต่อสาขานี้';
   } finally {
     btn.disabled = false;
   }

@@ -49,6 +49,7 @@ npm run add-admin -- owner
 ```bash
 npx wrangler d1 execute box-stock --remote --file=migrate-001-last-seen.sql
 npx wrangler d1 execute box-stock --remote --file=migrate-002-admin-users.sql
+npx wrangler d1 execute box-stock --remote --file=migrate-003-devices.sql
 ```
 
 ## สร้างสาขา (ได้ token ของสาขา)
