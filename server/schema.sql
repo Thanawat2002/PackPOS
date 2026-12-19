@@ -6,6 +6,9 @@ CREATE TABLE IF NOT EXISTS shops (
   code TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
   token_hash TEXT NOT NULL UNIQUE,
+  plan TEXT NOT NULL DEFAULT 'LIFETIME',
+  expires_at TEXT,
+  max_devices INTEGER NOT NULL DEFAULT 5,
   last_seen TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -42,6 +45,8 @@ CREATE TABLE IF NOT EXISTS sales (
   shop_id TEXT NOT NULL,
   receipt_no TEXT NOT NULL,
   total REAL NOT NULL,
+  discount REAL NOT NULL DEFAULT 0,
+  note TEXT NOT NULL DEFAULT '',
   paid REAL NOT NULL,
   change REAL NOT NULL,
   payment TEXT NOT NULL,
@@ -118,3 +123,16 @@ CREATE TABLE IF NOT EXISTS devices (
   created_at TEXT NOT NULL,
   UNIQUE (shop_id, device_no)
 );
+
+-- รหัสต่ออายุ (License Keys) สำหรับให้สาขากรอกในแอพ
+CREATE TABLE IF NOT EXISTS license_keys (
+  code TEXT PRIMARY KEY,
+  plan TEXT NOT NULL,
+  days INTEGER,
+  note TEXT NOT NULL DEFAULT '',
+  used_shop_id TEXT,
+  used_at TEXT,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_license_keys_created ON license_keys(created_at DESC);

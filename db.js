@@ -3,7 +3,7 @@ const { randomUUID } = require('crypto');
 
 let db;
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 const r2 = (n) => Math.round(Number(n) * 100) / 100;
 const nowIso = () => new Date().toISOString(); // ใช้ตัดสิน "แก้ล่าสุดชนะ" ตอน sync
 const uuid = () => randomUUID();
@@ -23,7 +23,7 @@ const SYNC_TABLES = {
 const COLUMNS = {
   products: ['id', 'name', 'size', 'unit', 'price', 'sort_order', 'min_qty', 'active', 'updated_at'],
   shop_settings: ['shop_id', 'key', 'value', 'updated_at'],
-  sales: ['id', 'shop_id', 'receipt_no', 'total', 'paid', 'change', 'payment', 'status', 'void_reason', 'voided_at', 'staff', 'created_at', 'updated_at'],
+  sales: ['id', 'shop_id', 'receipt_no', 'total', 'discount', 'note', 'paid', 'change', 'payment', 'status', 'void_reason', 'voided_at', 'staff', 'created_at', 'updated_at'],
   sale_items: ['id', 'shop_id', 'sale_id', 'product_id', 'name', 'size', 'unit', 'price', 'qty', 'subtotal', 'created_at'],
   movements: ['id', 'shop_id', 'doc_no', 'type', 'product_id', 'qty', 'balance_after', 'person', 'note', 'sale_id', 'created_at'],
 };
@@ -46,6 +46,8 @@ const SCHEMA_V3 = `
     shop_id TEXT NOT NULL DEFAULT '',
     receipt_no TEXT NOT NULL,
     total REAL NOT NULL,
+    discount REAL NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
     paid REAL NOT NULL,
     change REAL NOT NULL,
     payment TEXT NOT NULL,
@@ -172,9 +174,16 @@ function convertToV3() {
 function migrate() {
   const version = db.pragma('user_version', { simple: true });
   if (version >= SCHEMA_VERSION) return;
-  const hasProducts = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='products'").get();
-  if (hasProducts) convertToV3();
-  else db.exec(SCHEMA_V3);
+  if (version < 3) {
+    const hasProducts = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='products'").get();
+    if (hasProducts) convertToV3();
+    else db.exec(SCHEMA_V3);
+  }
+  if (version === 3) {
+    const scols = db.prepare('PRAGMA table_info(sales)').all().map((c) => c.name);
+    if (!scols.includes('discount')) db.exec('ALTER TABLE sales ADD COLUMN discount REAL NOT NULL DEFAULT 0');
+    if (!scols.includes('note')) db.exec("ALTER TABLE sales ADD COLUMN note TEXT NOT NULL DEFAULT ''");
+  }
   db.pragma(`user_version = ${SCHEMA_VERSION}`);
   recomputeStock();
 }
@@ -355,7 +364,10 @@ const createSale = (s) =>
       lines.push({ p, qty, subtotal: r2(p.price * qty) });
     }
 
-    const total = r2(lines.reduce((sum, l) => sum + l.subtotal, 0));
+    const subtotalSum = r2(lines.reduce((sum, l) => sum + l.subtotal, 0));
+    const discount = r2(Math.max(0, Number(s.discount) || 0));
+    if (!Number.isFinite(discount) || discount > subtotalSum) throw new Error('ส่วนลดมากกว่ายอดสินค้าไม่ได้');
+    const total = r2(subtotalSum - discount);
     const payment = s.payment === 'TRANSFER' ? 'TRANSFER' : 'CASH';
     const paid = payment === 'CASH' ? r2(s.paid) : total;
     if (payment === 'CASH' && (!Number.isFinite(paid) || paid < total)) throw new Error('รับเงินไม่พอ');
@@ -365,6 +377,8 @@ const createSale = (s) =>
       shop_id: shopId(),
       receipt_no: nextNo('sales', 'R'),
       total,
+      discount,
+      note: String(s.note || '').trim(),
       paid,
       change: r2(paid - total),
       payment,
@@ -373,8 +387,8 @@ const createSale = (s) =>
       updated_at: nowIso(),
     };
     db.prepare(
-      `INSERT INTO sales (id,shop_id,receipt_no,total,paid,change,payment,staff,created_at,updated_at)
-       VALUES (@id,@shop_id,@receipt_no,@total,@paid,@change,@payment,@staff,@created_at,@updated_at)`
+      `INSERT INTO sales (id,shop_id,receipt_no,total,discount,note,paid,change,payment,staff,created_at,updated_at)
+       VALUES (@id,@shop_id,@receipt_no,@total,@discount,@note,@paid,@change,@payment,@staff,@created_at,@updated_at)`
     ).run(sale);
     enqueue('sales', sale.id);
 
@@ -418,11 +432,18 @@ function getSale(id) {
   return sale;
 }
 
-function salesWhere({ from, to } = {}) {
+function salesWhere({ from, to, status, q } = {}) {
   const where = ['shop_id = ?'];
   const args = [shopId()];
   if (from) { where.push('date(created_at) >= date(?)'); args.push(from); }
   if (to) { where.push('date(created_at) <= date(?)'); args.push(to); }
+  if (status === 'PAID' || status === 'VOID') { where.push('status = ?'); args.push(status); }
+  const term = String(q || '').trim();
+  if (term) {
+    where.push('(receipt_no LIKE ? OR staff LIKE ? OR note LIKE ?)');
+    const like = `%${term}%`;
+    args.push(like, like, like);
+  }
   return { sql: 'WHERE ' + where.join(' AND '), args };
 }
 
@@ -444,12 +465,30 @@ function salesSummary(filter) {
       `SELECT
         SUM(status='PAID') AS bills,
         COALESCE(SUM(CASE WHEN status='PAID' THEN total END), 0) AS total,
+        COALESCE(SUM(CASE WHEN status='PAID' THEN discount END), 0) AS discount,
         COALESCE(SUM(CASE WHEN status='PAID' AND payment='CASH' THEN total END), 0) AS cash,
         COALESCE(SUM(CASE WHEN status='PAID' AND payment='TRANSFER' THEN total END), 0) AS transfer,
         SUM(status='VOID') AS voided
        FROM sales ${w.sql}`
     )
     .get(...w.args);
+}
+
+/** สรุปรายการสินค้าที่ขายได้ในช่วงวันที่ (สำหรับพิมพ์ใบสรุปยอดประจำวัน) */
+function salesItemSummary({ from, to } = {}) {
+  const where = ["s.shop_id = ?", "s.status = 'PAID'"];
+  const args = [shopId()];
+  if (from) { where.push('date(s.created_at) >= date(?)'); args.push(from); }
+  if (to) { where.push('date(s.created_at) <= date(?)'); args.push(to); }
+  return db
+    .prepare(
+      `SELECT i.name, i.size, i.unit, SUM(i.qty) AS qty, SUM(i.subtotal) AS subtotal
+       FROM sale_items i JOIN sales s ON s.id = i.sale_id
+       WHERE ${where.join(' AND ')}
+       GROUP BY i.product_id, i.name, i.size, i.unit
+       ORDER BY subtotal DESC, qty DESC`
+    )
+    .all(...args);
 }
 
 // ---------- settings ----------
@@ -585,6 +624,8 @@ function ackPending(maxSeq) {
   db.prepare('DELETE FROM outbox WHERE seq <= ?').run(maxSeq);
 }
 
+const COL_DEFAULTS = { discount: 0, note: '' };
+
 /** รับข้อมูลจาก server: lww = แทนที่เมื่อใหม่กว่า, append = เพิ่มถ้ายังไม่มี (ไม่เข้าคิวส่งกลับ) */
 function applyPulled(changes) {
   db.transaction(() => {
@@ -602,7 +643,7 @@ function applyPulled(changes) {
                ON CONFLICT(${key}) DO UPDATE SET ${upd} WHERE excluded.updated_at > ${tbl}.updated_at`;
       }
       const stmt = db.prepare(sql);
-      for (const r of rows) stmt.run(Object.fromEntries(cols.map((c) => [c, r[c] ?? null])));
+      for (const r of rows) stmt.run(Object.fromEntries(cols.map((c) => [c, r[c] ?? COL_DEFAULTS[c] ?? null])));
     }
     recomputeStock();
   })();
@@ -614,9 +655,10 @@ const setCursor = (tbl, v) => setLocal(`cursor_${tbl}`, v);
 module.exports = {
   open, close, listProducts, saveProduct, setProductActive,
   addMovement, getMovement, listMovements,
-  createSale, voidSale, getSale, listSales, salesSummary,
+  createSale, voidSale, getSale, listSales, salesSummary, salesItemSummary,
   getSettings, saveSettings, listStaff, saveStaff, backup,
-  // sync
+  // sync & local settings
   SYNC_TABLES, getSyncConfig, setSyncConfig, attachShop, pendingCount,
   takePending, ackPending, applyPulled, getCursor, setCursor, recomputeStock,
+  getLocal: local, setLocal,
 };

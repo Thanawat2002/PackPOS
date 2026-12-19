@@ -19,7 +19,7 @@ const TABLES = {
   },
   sales: {
     mode: 'lww', scoped: true, key: ['id'],
-    cols: ['id', 'shop_id', 'receipt_no', 'total', 'paid', 'change', 'payment', 'status', 'void_reason', 'voided_at', 'staff', 'created_at', 'updated_at'],
+    cols: ['id', 'shop_id', 'receipt_no', 'total', 'discount', 'note', 'paid', 'change', 'payment', 'status', 'void_reason', 'voided_at', 'staff', 'created_at', 'updated_at'],
   },
   sale_items: {
     mode: 'append', scoped: true, key: ['id'],
@@ -55,11 +55,39 @@ async function authShop(req, env) {
   if (!token) return null;
   const hash = await sha256(token);
   return (
-    (await env.DB.prepare('SELECT id, code, name, last_seen FROM shops WHERE token_hash = ?').bind(hash).first()) ||
+    (await env.DB.prepare('SELECT id, code, name, plan, expires_at, max_devices, last_seen FROM shops WHERE token_hash = ?').bind(hash).first()) ||
     (await env.DB.prepare(
-      'SELECT s.id, s.code, s.name, s.last_seen FROM devices d JOIN shops s ON s.id = d.shop_id WHERE d.token_hash = ?'
+      'SELECT s.id, s.code, s.name, s.plan, s.expires_at, s.max_devices, s.last_seen FROM devices d JOIN shops s ON s.id = d.shop_id WHERE d.token_hash = ?'
     ).bind(hash).first())
   );
+}
+
+const PLAN_DAYS = { TRIAL: 14, MONTHLY: 30, YEARLY: 365, LIFETIME: null, SUSPENDED: null };
+function licensePayload(shop) {
+  return {
+    shop_id: shop.id,
+    plan: shop.plan || 'LIFETIME',
+    expires_at: shop.expires_at || null,
+    max_devices: Number(shop.max_devices) || 5,
+    server_time: new Date().toISOString(),
+  };
+}
+
+function computeExpiry(current, plan, days) {
+  if (plan === 'LIFETIME' || plan === 'SUSPENDED') return null;
+  const d = Number(days) || PLAN_DAYS[plan] || 30;
+  const now = Date.now();
+  const cur = current?.expires_at ? Date.parse(current.expires_at) : 0;
+  const base = current?.plan !== 'SUSPENDED' && current?.plan !== 'LIFETIME' && cur > now ? cur : now;
+  return new Date(base + d * 86400000).toISOString();
+}
+
+function randomLicenseCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const b = new Uint8Array(12);
+  crypto.getRandomValues(b);
+  const raw = [...b].map((x) => chars[x % chars.length]).join('');
+  return `PACK-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
 }
 
 // บันทึกว่าสาขาติดต่อเข้ามาล่าสุดเมื่อไหร่ (เขียนไม่เกินทุก 2 นาที เพื่อประหยัดโควต้าเขียน)
@@ -75,9 +103,14 @@ async function touchShop(env, shop) {
  * - lww: แทนที่เมื่อ updated_at ใหม่กว่า และต้องเป็นแถวของร้านเดียวกัน
  * - append: มีอยู่แล้วไม่แตะ
  */
+const COL_DEFAULT_SQL = { discount: '0', note: "''" };
 function upsertSql(name) {
   const t = TABLES[name];
-  const select = t.cols.map((c) => (c === 'shop_id' ? '?2' : `json_extract(value, '$.${c}')`));
+  const select = t.cols.map((c) => {
+    if (c === 'shop_id') return '?2';
+    const ex = `json_extract(value, '$.${c}')`;
+    return c in COL_DEFAULT_SQL ? `COALESCE(${ex}, ${COL_DEFAULT_SQL[c]})` : ex;
+  });
   const seqExpr = `(SELECT v FROM counter WHERE k = 'seq') * ${SEQ_SPAN} + CAST(key AS INTEGER)`;
   let sql = `INSERT INTO ${name} (${t.cols.join(', ')}, seq)
     SELECT ${select.join(', ')}, ${seqExpr} FROM json_each(?1) WHERE true`;
@@ -126,7 +159,24 @@ async function pull(req, env, shop) {
     if (rows.length === PULL_LIMIT) more = true;
     changes[n] = rows.map(({ seq, ...r }) => r);
   });
-  return json({ ok: true, changes, cursors: next, more });
+  return json({ ok: true, changes, cursors: next, more, license: licensePayload(shop) });
+}
+
+async function redeemLicense(req, env, shop) {
+  const body = await req.json().catch(() => ({}));
+  const code = String(body.code || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!code) return fail(400, 'กรุณากรอกรหัสต่ออายุ');
+  const key = await env.DB.prepare('SELECT * FROM license_keys WHERE code = ?').bind(code).first();
+  if (!key) return fail(404, 'ไม่พบรหัสต่ออายุนี้');
+  if (key.used_shop_id) return fail(409, 'รหัสต่ออายุนี้ถูกใช้งานไปแล้ว');
+  const now = new Date().toISOString();
+  const nextExpiry = computeExpiry(shop, key.plan, key.days);
+  const res = await env.DB.prepare('UPDATE license_keys SET used_shop_id = ?, used_at = ? WHERE code = ? AND used_shop_id IS NULL')
+    .bind(shop.id, now, code).run();
+  if (!res.meta.changes) return fail(409, 'รหัสต่ออายุนี้ถูกใช้งานไปแล้ว');
+  await env.DB.prepare('UPDATE shops SET plan = ?, expires_at = ? WHERE id = ?').bind(key.plan, nextExpiry, shop.id).run();
+  const updated = { ...shop, plan: key.plan, expires_at: nextExpiry };
+  return json({ ok: true, license: licensePayload(updated) });
 }
 
 // ---------- admin ----------
@@ -234,7 +284,7 @@ async function deviceLogin(req, env) {
   }
   const deviceId = String(body.device_id || '').trim();
   if (!/^[A-Za-z0-9-]{8,64}$/.test(deviceId)) return fail(400, 'device_id ไม่ถูกต้อง');
-  const shop = await env.DB.prepare('SELECT id, code, name FROM shops WHERE code = ?').bind(code).first();
+  const shop = await env.DB.prepare('SELECT id, code, name, plan, expires_at, max_devices FROM shops WHERE code = ?').bind(code).first();
   if (!shop) return fail(404, `ไม่พบสาขา ${code}`);
   if (user.shop_id && user.shop_id !== shop.id) return fail(403, 'บัญชีนี้เชื่อมได้เฉพาะสาขาของตัวเอง');
 
@@ -247,6 +297,9 @@ async function deviceLogin(req, env) {
     deviceNo = existing.device_no;
     await env.DB.prepare('UPDATE devices SET token_hash = ?, created_by = ? WHERE id = ?').bind(hash, username, deviceId).run();
   } else {
+    const cnt = await env.DB.prepare('SELECT COUNT(*) AS n FROM devices WHERE shop_id = ?').bind(shop.id).first();
+    const maxDev = Number(shop.max_devices) || 5;
+    if ((cnt?.n || 0) >= maxDev) return fail(403, `สาขานี้เชื่อมต่อครบ ${maxDev} เครื่องแล้ว กรุณาติดต่อผู้ดูแลเพื่อเพิ่มสิทธิ์`);
     // เลขถัดไปของสาขานี้ (UNIQUE กันชนกันถ้ามี 2 เครื่องเชื่อมพร้อมกัน → ลองใหม่)
     for (let attempt = 0; ; attempt++) {
       const row = await env.DB.prepare('SELECT COALESCE(MAX(device_no), 0) + 1 AS n FROM devices WHERE shop_id = ?').bind(shop.id).first();
@@ -261,7 +314,7 @@ async function deviceLogin(req, env) {
       }
     }
   }
-  return json({ ok: true, token, device_no: deviceNo, shop });
+  return json({ ok: true, token, device_no: deviceNo, shop: { id: shop.id, code: shop.code, name: shop.name }, license: licensePayload(shop) });
 }
 
 // คืนชื่อผู้ใช้ ('' = เข้าด้วย ADMIN_TOKEN) หรือ null ถ้าไม่มีสิทธิ์
@@ -312,11 +365,16 @@ async function adminCreateShop(req, env) {
   const acc = body.username || body.password ? await validateAccount(env, body) : null;
   if (acc instanceof Response) return acc;
   if (await env.DB.prepare('SELECT 1 FROM shops WHERE code = ?').bind(code).first()) return fail(409, `รหัสสาขา ${code} มีอยู่แล้ว`);
+  const plan = String(body.plan || 'TRIAL').toUpperCase();
+  if (!(plan in PLAN_DAYS)) return fail(400, 'แพ็กเกจไม่ถูกต้อง');
+  const maxDevices = Math.max(1, Math.min(99, parseInt(body.max_devices, 10) || 5));
+  const expiresAt = computeExpiry(null, plan, PLAN_DAYS[plan]);
   const token = randomToken();
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const stmts = [
-    env.DB.prepare('INSERT INTO shops (id, code, name, token_hash) VALUES (?, ?, ?, ?)').bind(id, code, name, await sha256(token)),
+    env.DB.prepare('INSERT INTO shops (id, code, name, token_hash, plan, expires_at, max_devices) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(id, code, name, await sha256(token), plan, expiresAt, maxDevices),
   ];
   if (acc) {
     stmts.push(env.DB.prepare('INSERT INTO admin_users (username, pass_hash, shop_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
@@ -396,8 +454,63 @@ async function adminRotateToken(env, code) {
 }
 
 async function adminListShops(env) {
-  const { results } = await env.DB.prepare('SELECT id, code, name, created_at, last_seen FROM shops ORDER BY code').all();
+  const { results } = await env.DB.prepare(
+    `SELECT s.id, s.code, s.name, s.plan, s.expires_at, s.max_devices, s.created_at, s.last_seen,
+      (SELECT COUNT(*) FROM devices d WHERE d.shop_id = s.id) AS device_count
+     FROM shops s ORDER BY s.code`
+  ).all();
   return json({ ok: true, shops: results });
+}
+
+async function adminUpdateShopLicense(req, env, code) {
+  const shop = await env.DB.prepare('SELECT id, code, name, plan, expires_at, max_devices FROM shops WHERE code = ?').bind(code.toUpperCase()).first();
+  if (!shop) return fail(404, 'ไม่พบสาขา');
+  const body = await req.json().catch(() => ({}));
+  const plan = String(body.plan || shop.plan || 'LIFETIME').toUpperCase();
+  if (!(plan in PLAN_DAYS)) return fail(400, 'แพ็กเกจไม่ถูกต้อง');
+  const maxDevices = body.max_devices != null ? Math.max(1, Math.min(99, parseInt(body.max_devices, 10) || 5)) : shop.max_devices;
+  let expiresAt = shop.expires_at;
+  if (body.action === 'extend') {
+    expiresAt = computeExpiry(shop, plan, body.days || PLAN_DAYS[plan]);
+  } else if (plan === 'LIFETIME' || plan === 'SUSPENDED') {
+    expiresAt = null;
+  } else if (body.expires_at !== undefined) {
+    expiresAt = body.expires_at || null;
+  } else if (body.days) {
+    expiresAt = computeExpiry(null, plan, body.days);
+  }
+  await env.DB.prepare('UPDATE shops SET plan = ?, expires_at = ?, max_devices = ? WHERE id = ?')
+    .bind(plan, expiresAt, maxDevices, shop.id).run();
+  return json({ ok: true, shop: { ...shop, plan, expires_at: expiresAt, max_devices: maxDevices } });
+}
+
+async function adminListLicenses(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT k.code, k.plan, k.days, k.note, k.used_shop_id, k.used_at, k.created_by, k.created_at,
+      s.code AS shop_code, s.name AS shop_name
+     FROM license_keys k LEFT JOIN shops s ON s.id = k.used_shop_id
+     ORDER BY k.created_at DESC LIMIT 100`
+  ).all();
+  return json({ ok: true, licenses: results });
+}
+
+async function adminCreateLicense(req, env, who) {
+  const body = await req.json().catch(() => ({}));
+  const plan = String(body.plan || 'MONTHLY').toUpperCase();
+  if (!['TRIAL', 'MONTHLY', 'YEARLY', 'LIFETIME'].includes(plan)) return fail(400, 'แพ็กเกจไม่ถูกต้อง');
+  const days = plan === 'LIFETIME' ? null : (parseInt(body.days, 10) || PLAN_DAYS[plan]);
+  const note = String(body.note || '').trim().slice(0, 120);
+  const code = randomLicenseCode();
+  const now = new Date().toISOString();
+  await env.DB.prepare('INSERT INTO license_keys (code, plan, days, note, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(code, plan, days, note, who.username || 'admin', now).run();
+  return json({ ok: true, license: { code, plan, days, note, created_at: now } });
+}
+
+async function adminDeleteLicense(env, code) {
+  const res = await env.DB.prepare('DELETE FROM license_keys WHERE code = ? AND used_shop_id IS NULL').bind(code.toUpperCase()).run();
+  if (!res.meta.changes) return fail(404, 'ไม่พบรหัสนี้ หรือรหัสถูกใช้งานไปแล้ว');
+  return json({ ok: true });
 }
 
 // ---------- รายงานสำหรับเจ้าของ (อ่านอย่างเดียว) ----------
@@ -453,7 +566,7 @@ async function adminSales(env, url) {
   const sf = shopFilter(url);
   const status = url.searchParams.get('status') || '';
   const st = ['PAID', 'VOID'].includes(status) ? { sql: ' AND status = ?', args: [status] } : { sql: '', args: [] };
-  const { results } = await env.DB.prepare(`SELECT id, shop_id, receipt_no, total, paid, change, payment, status, void_reason, voided_at, staff, created_at
+  const { results } = await env.DB.prepare(`SELECT id, shop_id, receipt_no, total, discount, note, paid, change, payment, status, void_reason, voided_at, staff, created_at
       FROM sales WHERE created_at >= ? AND created_at < ?${sf.sql}${st.sql} ORDER BY created_at DESC LIMIT 1000`)
     .bind(from, end, ...sf.args, ...st.args).all();
   return json({ ok: true, sales: results, truncated: results.length === 1000 });
@@ -488,6 +601,12 @@ async function route(req, env) {
         if (path === '/api/admin/shops' && req.method === 'POST') return adminCreateShop(req, env);
         const m = path.match(/^\/api\/admin\/shops\/([A-Za-z0-9]+)\/token$/);
         if (m && req.method === 'POST') return adminRotateToken(env, m[1]);
+        const ml = path.match(/^\/api\/admin\/shops\/([A-Za-z0-9]+)\/license$/);
+        if (ml && req.method === 'POST') return adminUpdateShopLicense(req, env, ml[1]);
+        if (path === '/api/admin/licenses' && req.method === 'GET') return adminListLicenses(env);
+        if (path === '/api/admin/licenses' && req.method === 'POST') return adminCreateLicense(req, env, who);
+        const dl = path.match(/^\/api\/admin\/licenses\/([A-Za-z0-9-]+)$/);
+        if (dl && req.method === 'DELETE') return adminDeleteLicense(env, dl[1]);
         if (path === '/api/admin/accounts' && req.method === 'GET') return adminListAccounts(env);
         if (path === '/api/admin/accounts' && req.method === 'POST') return adminCreateAccount(req, env);
         const ac = path.match(/^\/api\/admin\/accounts\/([a-z0-9_.-]{3,32})(\/password)?$/);
@@ -504,7 +623,8 @@ async function route(req, env) {
       const shop = await authShop(req, env);
       if (!shop) return fail(401, 'token ไม่ถูกต้อง');
       await touchShop(env, shop);
-      if (path === '/api/me') return json({ ok: true, shop });
+      if (path === '/api/me') return json({ ok: true, shop: { id: shop.id, code: shop.code, name: shop.name }, license: licensePayload(shop) });
+      if (path === '/api/license/redeem' && req.method === 'POST') return redeemLicense(req, env, shop);
       if (path === '/api/push' && req.method === 'POST') return push(req, env, shop);
       if (path === '/api/pull' && req.method === 'POST') return pull(req, env, shop);
       return fail(404, 'not found');

@@ -13,6 +13,12 @@ function fmtDate(s) {
   return `${day}/${m}/${y} ${t.slice(0, 5)}`;
 }
 
+function fmtDay(d) {
+  if (!d) return '';
+  const [y, m, day] = String(d).slice(0, 10).split('-');
+  return `${day}/${m}/${y}`;
+}
+
 const row = (label, value, cls = '') => `<tr class="${cls}"><td>${esc(label)}</td><td class="r">${esc(value)}</td></tr>`;
 
 const STYLE = `
@@ -61,6 +67,8 @@ function buildReceipt(sale, settings, { reprint = false } = {}) {
     )
     .join('');
   const count = sale.items.reduce((s, it) => s + it.qty, 0);
+  const discount = Number(sale.discount) || 0;
+  const subtotalSum = sale.items.reduce((s, it) => s + Number(it.subtotal || 0), 0);
   const pay =
     sale.payment === 'CASH'
       ? row('เงินสด', money(sale.paid)) + row('เงินทอน', money(sale.change))
@@ -71,9 +79,11 @@ function buildReceipt(sale, settings, { reprint = false } = {}) {
     <table>${items}</table>
     <hr>
     <table>
+      ${discount > 0 ? row('ยอดสินค้า', money(subtotalSum)) + row('ส่วนลด', `-${money(discount)}`) : ''}
       ${row(`รวม ${count} ชิ้น`, money(sale.total), 'total')}
       ${pay}
     </table>
+    ${sale.note ? `<div class="note small">หมายเหตุ: ${esc(sale.note)}</div>` : ''}
     ${sale.status === 'VOID' && sale.void_reason ? `<div class="note small">เหตุผลที่ยกเลิก: ${esc(sale.void_reason)}</div>` : ''}
     <hr>`;
   return page(
@@ -108,4 +118,34 @@ function buildSlip(m, settings, { reprint = false } = {}) {
   );
 }
 
-module.exports = { buildReceipt, buildSlip };
+/** ใบสรุปยอดขายประจำวัน (ปิดกะ / ปิดร้าน) */
+function buildDailySummary(report, settings) {
+  const { from, to, summary, items, printed_at } = report;
+  const period = from === to ? fmtDay(from) : `${fmtDay(from)} - ${fmtDay(to)}`;
+  const itemRows = (items || [])
+    .map(
+      (it) => `
+      <tr><td colspan="2" class="item-name">${esc([it.name, it.size && `เบอร์ ${it.size}`].filter(Boolean).join(' '))}</td></tr>
+      <tr><td class="item-qty">${it.qty} ${esc(it.unit || '')}</td><td class="r">${money(it.subtotal)}</td></tr>`
+    )
+    .join('');
+  const body = `
+    <table>
+      ${row('จำนวนบิล', `${summary.bills || 0} บิล`)}
+      ${row('เงินสด', money(summary.cash || 0))}
+      ${row('โอนเงิน', money(summary.transfer || 0))}
+      ${Number(summary.discount) > 0 ? row('ส่วนลดรวม', `-${money(summary.discount)}`) : ''}
+      ${row('ยอดขายรวม', money(summary.total || 0), 'total')}
+      ${Number(summary.voided) > 0 ? row('บิลยกเลิก', `${summary.voided} บิล`) : ''}
+    </table>
+    ${itemRows ? `<hr><div class="b small">สรุปรายการขาย</div><table>${itemRows}</table>` : ''}
+    <hr>`;
+  return page(
+    { ...settings, footer: '' },
+    'สรุปยอดขาย',
+    `วันที่ ${esc(period)}<br>พิมพ์เมื่อ ${esc(fmtDate(printed_at))}`,
+    body
+  );
+}
+
+module.exports = { buildReceipt, buildSlip, buildDailySummary };

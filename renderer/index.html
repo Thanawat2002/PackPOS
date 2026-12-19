@@ -14,11 +14,11 @@
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 7.703 4.734a2 2 0 0 0 2.094 0L20.7 7"/><path d="m7.5 4.27 9 5.15"/></svg>
         <span>PackPOS</span>
       </div>
-      <p class="hint login-sub">เข้าสู่ระบบด้วยบัญชีสาขา หรือบัญชีเจ้าของ เพื่อเชื่อมต่อเครื่องนี้กับสาขา (ครั้งเดียวต่อเครื่อง · โปรแกรมไม่เก็บรหัสผ่าน)</p>
+      <p class="hint login-sub">เข้าสู่ระบบเพื่อเริ่มใช้งาน</p>
       <form id="sync-login" class="form">
-        <label>Username <input id="sync-user" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
-        <label>Password <input id="sync-pass" type="password" autocomplete="current-password" required></label>
-        <label id="sync-shop-row" hidden>สาขาของเครื่องนี้ <select id="sync-shop-select"></select></label>
+        <label>ชื่อผู้ใช้ <input id="sync-user" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+        <label>รหัสผ่าน <input id="sync-pass" type="password" autocomplete="current-password" required></label>
+        <label id="sync-shop-row" hidden>เลือกสาขา <select id="sync-shop-select"></select></label>
         <div class="err" id="sync-err" role="alert"></div>
         <div class="btns">
           <button type="submit" class="primary" id="sync-connect">เข้าสู่ระบบ</button>
@@ -41,9 +41,17 @@
     <div class="sync-status" id="sync-status" title="" role="status"></div>
     <div class="version" id="app-version"></div>
     <button class="update-btn" id="update-btn" hidden></button>
+    <button type="button" class="logout-btn" id="sync-logout"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>ออกจากระบบ</button>
   </nav>
 
   <main>
+    <div id="license-banner" class="license-banner" hidden>
+      <span id="license-banner-text"></span>
+      <div class="btns">
+        <button type="button" class="small" id="license-banner-redeem">ใส่รหัสต่ออายุ</button>
+        <button type="button" class="small" id="license-banner-check">ตรวจสอบสิทธิ์</button>
+      </div>
+    </div>
     <!-- ขาย -->
     <section id="page-sell" class="page active">
       <div class="sell">
@@ -62,6 +70,14 @@
             <div class="combo staff-combo"><input id="sell-staff" placeholder="พนักงาน" autocomplete="off"><div class="combo-list" hidden></div></div>
           </div>
           <div id="cart-lines" class="cart-lines"></div>
+          <div class="cart-extras">
+            <label>ส่วนลด (บาท)
+              <input id="cart-discount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0">
+            </label>
+            <label>หมายเหตุ
+              <input id="cart-note" type="text" placeholder="ไม่บังคับ">
+            </label>
+          </div>
           <div class="cart-total"><span>รวม <span id="cart-count">0</span> ชิ้น</span><b id="cart-total">0.00</b></div>
           <div class="pay-tabs" id="pay-tabs">
             <button type="button" data-pay="CASH" class="active">เงินสด</button>
@@ -79,7 +95,7 @@
             <button type="button" id="cart-clear">ล้าง</button>
             <button type="button" id="cart-pay" class="primary big">ชำระเงิน <small>F12</small></button>
           </div>
-          <div class="hint keys">F12 ชำระเงิน · Esc ล้างตะกร้า · Enter ในช่องรับเงิน = ชำระ</div>
+          <div class="hint keys">F12 ชำระเงิน · Esc ล้างตะกร้า</div>
         </aside>
       </div>
     </section>
@@ -88,7 +104,10 @@
     <section id="page-home" class="page">
       <div class="head">
         <h1>สต๊อกคงเหลือ</h1>
-        <input id="home-search" type="search" placeholder="ค้นหาชื่อ / ขนาด">
+        <div class="head-actions">
+          <input id="home-search" type="search" placeholder="ค้นหาชื่อ / ขนาด">
+          <button type="button" id="home-export">ส่งออก Excel (CSV)</button>
+        </div>
       </div>
       <table class="grid">
         <thead><tr><th>สินค้า</th><th>ขนาด</th><th class="r">ราคา</th><th class="r">คงเหลือ</th><th class="r">แจ้งเตือนเมื่อ ≤</th><th></th></tr></thead>
@@ -158,6 +177,14 @@
       <div class="card filters">
         <label>ตั้งแต่ <input id="his-from" type="date"></label>
         <label>ถึง <input id="his-to" type="date"></label>
+        <label class="sales-only">สถานะ
+          <select id="his-status">
+            <option value="">ทั้งหมด</option>
+            <option value="PAID">ชำระแล้ว</option>
+            <option value="VOID">ยกเลิก</option>
+          </select>
+        </label>
+        <label class="sales-only">ค้นหา <input id="his-search" type="search" placeholder="เลขบิล / พนักงาน / หมายเหตุ"></label>
         <label class="moves-only">สินค้า <select id="his-product"><option value="">ทั้งหมด</option></select></label>
         <label class="moves-only">ประเภท
           <select id="his-type">
@@ -169,6 +196,10 @@
             <option value="ADJUST">ปรับยอด</option>
           </select>
         </label>
+        <div class="filter-actions">
+          <button type="button" id="his-print-summary" class="sales-only">พิมพ์สรุปยอด (58mm)</button>
+          <button type="button" id="his-export">ส่งออก Excel (CSV)</button>
+        </div>
       </div>
 
       <div id="his-sales">
@@ -198,27 +229,28 @@
         <label>เครื่องพิมพ์
           <select id="set-printer"></select>
         </label>
-        <p class="hint">ถ้าไม่เลือกเครื่องพิมพ์ จะเปิดหน้าต่างเลือกเครื่องพิมพ์ทุกครั้ง · บน Windows ให้ตั้ง paper size ของ driver Z58B เป็น 58mm</p>
+        <p class="hint">หากไม่เลือก โปรแกรมจะถามเลือกเครื่องพิมพ์ทุกครั้งที่สั่งปริ้น</p>
         <div class="btns">
           <button type="submit" class="primary">บันทึก</button>
           <button type="button" id="set-test">ทดสอบปริ้น</button>
         </div>
       </form>
       <div class="card form">
-        <h2>ฐานข้อมูลกลาง (sync หลายสาขา)</h2>
-        <p class="hint">ข้อมูลเก็บในเครื่องเสมอ เน็ตหลุดก็ขายต่อได้ เมื่อมีเน็ตจะ sync ขึ้น server เอง</p>
+        <h2>สาขาและการเชื่อมต่อ</h2>
+        <p class="hint">ขายได้ตามปกติแม้ไม่มีอินเทอร์เน็ต เมื่อมีเน็ตข้อมูลจะอัปเดตให้อัตโนมัติ</p>
         <div id="sync-connected">
           <div id="sync-shop" class="sync-shop"></div>
+          <div id="license-info" class="license-info"></div>
           <div class="btns">
-            <button type="button" id="sync-now">Sync ตอนนี้</button>
-            <button type="button" id="sync-logout" class="danger">ออกจากระบบ / เปลี่ยนสาขา</button>
+            <button type="button" id="sync-now">อัปเดตข้อมูลตอนนี้</button>
+            <button type="button" id="license-open">ใส่รหัสต่ออายุ</button>
           </div>
         </div>
         <div id="sync-detail" class="hint"></div>
       </div>
       <div class="card form">
         <h2>พนักงาน</h2>
-        <p class="hint">รายชื่อนี้จะขึ้นให้เลือกในช่องผู้รับ / ผู้เบิก และช่องพนักงานในหน้าขาย · ลบชื่อออกแล้ว ประวัติเดิมยังแสดงชื่อเหมือนเดิม</p>
+        <p class="hint">เพิ่มรายชื่อพนักงานสำหรับเลือกในหน้าขายและใบสต๊อก</p>
         <form id="staff-form" class="staff-add">
           <input id="staff-name" placeholder="ชื่อพนักงาน" autocomplete="off">
           <button type="submit" class="primary">เพิ่ม</button>
@@ -227,18 +259,17 @@
       </div>
       <div class="card form">
         <h2>เวอร์ชันโปรแกรม</h2>
-        <p class="hint">โปรแกรมเช็คเวอร์ชันใหม่เองตอนเปิดและทุก 4 ชั่วโมง ดาวน์โหลดเบื้องหลัง แล้วติดตั้งตอนกดรีสตาร์ท หรือตอนปิดโปรแกรม · ข้อมูลในเครื่องไม่หาย</p>
         <div id="update-detail"></div>
         <div class="btns">
-          <button type="button" id="update-check">เช็คอัปเดต</button>
+          <button type="button" id="update-check">ตรวจสอบอัปเดต</button>
           <button type="button" class="primary" id="update-install" hidden>รีสตาร์ทเพื่ออัปเดต</button>
         </div>
       </div>
       <div class="card form">
         <h2>สำรองข้อมูล</h2>
         <div class="btns">
-          <button type="button" id="set-backup">Backup ข้อมูล</button>
-          <button type="button" id="set-restore" class="danger">กู้คืนจาก Backup</button>
+          <button type="button" id="set-backup">สำรองข้อมูล</button>
+          <button type="button" id="set-restore" class="danger">กู้คืนข้อมูล</button>
         </div>
       </div>
     </section>
@@ -265,6 +296,32 @@
       <div class="done-detail" id="done-detail"></div>
       <div class="done-warn" id="done-warn" hidden></div>
       <button class="primary big" autofocus>บิลถัดไป (Enter)</button>
+    </form>
+  </dialog>
+
+  <dialog id="confirm-dialog">
+    <form method="dialog" class="form">
+      <h2 id="confirm-title">ยืนยัน</h2>
+      <p class="confirm-msg" id="confirm-msg"></p>
+      <div class="btns" style="justify-content:flex-end">
+        <button value="cancel" id="confirm-cancel">ยกเลิก</button>
+        <button value="ok" id="confirm-ok" class="primary">ยืนยัน</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="license-dialog">
+    <form id="license-form" class="form">
+      <h2>ต่ออายุสิทธิ์การใช้งาน</h2>
+      <p class="hint">กรอกรหัสต่ออายุที่ได้รับเพื่อเพิ่มวันใช้งานให้สาขานี้ทันที</p>
+      <label>รหัสต่ออายุ
+        <input id="license-code" placeholder="PACK-XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+      </label>
+      <div class="err" id="license-err" role="alert"></div>
+      <div class="btns" style="justify-content:flex-end">
+        <button type="button" id="license-cancel">ยกเลิก</button>
+        <button type="submit" class="primary" id="license-submit">เปิดใช้งาน</button>
+      </div>
     </form>
   </dialog>
 

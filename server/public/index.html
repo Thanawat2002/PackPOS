@@ -139,8 +139,8 @@
   <h1><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 7.703 4.734a2 2 0 0 0 2.094 0L20.7 7"/><path d="m7.5 4.27 9 5.15"/></svg>PackPOS</h1>
   <div class="muted">หน้าสำหรับเจ้าของร้าน ดูยอดขายและสต๊อกทุกสาขา</div>
   <form id="login-form">
-    <input id="login-user" placeholder="Username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
-    <input id="login-pass" type="password" placeholder="Password" autocomplete="current-password" required>
+    <input id="login-user" placeholder="ชื่อผู้ใช้" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+    <input id="login-pass" type="password" placeholder="รหัสผ่าน" autocomplete="current-password" required>
     <button class="primary" type="submit">เข้าสู่ระบบ</button>
     <div class="err" id="login-err"></div>
   </form>
@@ -252,13 +252,13 @@
       </div>
       <div class="card">
         <h2>บัญชีสาขา</h2>
-        <p class="muted">ใช้เชื่อมเครื่องในโปรแกรม PackPOS (ตั้งค่า → ฐานข้อมูลกลาง) ได้เฉพาะสาขาของบัญชีนั้น · เข้าหน้าเว็บนี้ไม่ได้ · ให้พนักงานใช้แทนบัญชีเจ้าของ</p>
+        <p class="muted">ใช้เข้าสู่ระบบในโปรแกรม PackPOS ได้เฉพาะสาขาของบัญชีนั้น (เข้าหน้าเว็บเจ้าของไม่ได้)</p>
         <div class="table-wrap" id="acc-table"></div>
         <form id="acc-form" class="form-row" style="margin-top:14px">
           <label>สาขา <select id="acc-shop" required style="width:200px"></select></label>
-          <label>Username (a-z 0-9 _ . -)
+          <label>ชื่อผู้ใช้ (a-z 0-9 _ . -)
             <input id="acc-user" required pattern="[a-zA-Z0-9_.\-]{3,32}" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="เช่น sm-staff" style="width:180px"></label>
-          <label>Password (อย่างน้อย 8 ตัว)
+          <label>รหัสผ่าน (อย่างน้อย 8 ตัว)
             <input id="acc-pass" type="password" required minlength="8" autocomplete="new-password" style="width:180px"></label>
           <button class="primary" type="submit">สร้างบัญชี</button>
         </form>
@@ -269,15 +269,66 @@
           <label>รหัสสาขา (A-Z, 0-9 ยาว 2-6 ตัว)
             <input id="sh-code" required maxlength="6" pattern="[A-Za-z0-9]{2,6}" placeholder="เช่น BK" style="text-transform:uppercase;width:160px"></label>
           <label>ชื่อสาขา (ใช้เป็นหัวใบเสร็จเริ่มต้น)
-            <input id="sh-name" required placeholder="เช่น Flash บางเขน" style="width:260px"></label>
-          <label>Username ของสาขา (ไม่บังคับ)
+            <input id="sh-name" required placeholder="เช่น สาขาบางเขน" style="width:260px"></label>
+          <label>ชื่อผู้ใช้ของสาขา (ไม่บังคับ)
             <input id="sh-user" pattern="[a-zA-Z0-9_.\-]{3,32}" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="เช่น bk-staff" style="width:180px"></label>
-          <label>Password ของสาขา
+          <label>รหัสผ่านของสาขา
             <input id="sh-pass" type="password" minlength="8" autocomplete="new-password" style="width:180px"></label>
+          <label>แพ็กเกจเริ่มต้น
+            <select id="sh-plan" style="width:170px">
+              <option value="TRIAL">ทดลองใช้ (14 วัน)</option>
+              <option value="MONTHLY">รายเดือน (30 วัน)</option>
+              <option value="YEARLY">รายปี (365 วัน)</option>
+              <option value="LIFETIME">ถาวร</option>
+            </select>
+          </label>
           <button class="primary" type="submit">สร้างสาขา</button>
         </form>
-        <p class="muted">รหัสสาขาจะใช้นำหน้าเลขบิล เช่น BK1-R-000001 และเปลี่ยนภายหลังไม่ได้ · ใส่ username/password เพื่อสร้างบัญชีสาขาไปพร้อมกัน (สร้างทีหลังก็ได้)</p>
+        <p class="muted">รหัสสาขาจะใช้นำหน้าเลขบิล (เปลี่ยนภายหลังไม่ได้) · ใส่ชื่อผู้ใช้และรหัสผ่านเพื่อสร้างบัญชีสาขาไปพร้อมกันได้เลย</p>
       </div>
+      <div class="card">
+        <h2>รหัสต่ออายุ (License Key)</h2>
+        <p class="muted">สร้างรหัสส่งให้สาขานำไปกรอกในโปรแกรม PackPOS เพื่อต่ออายุหรือเปลี่ยนแพ็กเกจได้ทันที</p>
+        <form id="key-form" class="form-row" style="margin-bottom:14px">
+          <label>แพ็กเกจ
+            <select id="key-plan" style="width:180px">
+              <option value="MONTHLY">รายเดือน (30 วัน)</option>
+              <option value="YEARLY">รายปี (365 วัน)</option>
+              <option value="LIFETIME">ถาวร</option>
+              <option value="TRIAL">ทดลองใช้ (14 วัน)</option>
+            </select>
+          </label>
+          <label>หมายเหตุ (ไม่บังคับ)
+            <input id="key-note" placeholder="เช่น โอนแล้ว 20/12" style="width:220px">
+          </label>
+          <button class="primary" type="submit">สร้างรหัส</button>
+        </form>
+        <div id="key-created"></div>
+        <div class="table-wrap" id="key-table"></div>
+      </div>
+      <dialog id="lic-dialog">
+        <h2 id="lic-dlg-title">จัดการสิทธิ์การใช้งาน</h2>
+        <div class="muted" id="lic-dlg-cur" style="margin-bottom:10px;font-size:14px"></div>
+        <form id="lic-dlg-form">
+          <label style="display:grid;gap:4px;font-size:13px;color:var(--text-2)">จำนวนเครื่องสูงสุดต่อสาขา
+            <input id="lic-dlg-max" type="number" min="1" max="99" value="5" required>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:4px">
+            <button type="button" data-lic-act="extend" data-plan="MONTHLY">+30 วัน (รายเดือน)</button>
+            <button type="button" data-lic-act="extend" data-plan="YEARLY">+1 ปี (รายปี)</button>
+            <button type="button" data-lic-act="set" data-plan="LIFETIME" class="primary">ตั้งเป็นถาวร</button>
+            <button type="button" data-lic-act="extend" data-plan="TRIAL">+14 วัน (ทดลอง)</button>
+          </div>
+          <div class="err" id="lic-dlg-err"></div>
+          <div class="row" style="margin-top:6px;justify-content:space-between">
+            <button type="button" data-lic-act="set" data-plan="SUSPENDED" class="danger">ระงับสิทธิ์</button>
+            <div style="display:flex;gap:8px">
+              <button type="button" id="lic-dlg-cancel">ปิด</button>
+              <button type="submit" class="primary">บันทึกจำนวนเครื่อง</button>
+            </div>
+          </div>
+        </form>
+      </dialog>
       <dialog id="acc-dialog">
         <h2 id="acc-dlg-title">ตั้งรหัสผ่านใหม่</h2>
         <form id="acc-dlg-form">
@@ -525,6 +576,8 @@ $('sa-table').addEventListener('click', async (e) => {
   row.className = 'detail';
   row.innerHTML = `<td colspan="7">
     ${items.map((i) => `${esc(i.name)} ${esc(i.size)} · ${int(i.qty)} ${esc(i.unit)} × ${money(i.price)} = <b>${money(i.subtotal)}</b>`).join('<br>')}
+    ${Number(sale.discount) > 0 ? `<div class="muted">ส่วนลด -${money(sale.discount)} บาท</div>` : ''}
+    ${sale.note ? `<div class="muted">หมายเหตุ: ${esc(sale.note)}</div>` : ''}
     ${sale.payment === 'CASH' ? `<div class="muted">รับเงิน ${money(sale.paid)} · ทอน ${money(sale.change)}</div>` : ''}
     ${sale.status === 'VOID' ? `<div style="color:var(--red)">ยกเลิกเมื่อ ${esc(sale.voided_at || '')} · เหตุผล: ${esc(sale.void_reason || '-')}</div>` : ''}</td>`;
   tr.after(row);
@@ -534,20 +587,120 @@ $('sa-search').addEventListener('input', renderSales);
 $('sa-refresh').addEventListener('click', () => loadSales().catch(() => {}));
 
 // ---------- สาขา ----------
+const PLAN_TH = { TRIAL: 'ทดลองใช้', MONTHLY: 'รายเดือน', YEARLY: 'รายปี', LIFETIME: 'ถาวร', SUSPENDED: 'ถูกระงับ' };
+function fmtLicTag(s) {
+  const plan = s.plan || 'LIFETIME';
+  const label = PLAN_TH[plan] || plan;
+  if (plan === 'SUSPENDED') return `<span class="tag void">${label}</span>`;
+  if (plan === 'LIFETIME') return `<span class="tag ok">${label}</span>`;
+  const exp = s.expires_at ? Date.parse(s.expires_at) : 0;
+  const expired = exp && exp < Date.now();
+  const soon = exp && !expired && exp - Date.now() <= 7 * 86400000;
+  return `<span class="tag ${expired ? 'void' : soon ? 'warn' : 'ok'}">${label}${expired ? ' (หมดอายุ)' : ''}</span>`;
+}
+function fmtExp(s) {
+  if ((s.plan || 'LIFETIME') === 'LIFETIME') return '<span class="muted">ไม่จำกัด</span>';
+  if (s.plan === 'SUSPENDED' || !s.expires_at) return '<span class="muted">-</span>';
+  return new Date(s.expires_at).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
 async function renderShops() {
   await loadShops();
   $('sh-table').innerHTML = shops.length
-    ? `<table><tr><th>รหัส</th><th>ชื่อ</th><th>สร้างเมื่อ</th><th>sync ล่าสุด</th></tr>
-      ${shops.map((s) => `<tr><td><b>${esc(s.code)}</b></td><td>${esc(s.name)}</td><td>${esc((s.created_at || '').slice(0, 10))}</td><td>${relTime(s.last_seen)}</td></tr>`).join('')}</table>`
+    ? `<table><tr><th>รหัส</th><th>ชื่อ</th><th>แพ็กเกจ</th><th>ใช้ได้ถึง</th><th class="num">เครื่อง</th><th>อัปเดตล่าสุด</th><th></th></tr>
+      ${shops.map((s) => `<tr><td><b>${esc(s.code)}</b></td><td>${esc(s.name)}</td><td>${fmtLicTag(s)}</td><td>${fmtExp(s)}</td>
+        <td class="num">${int(s.device_count || 0)} / ${int(s.max_devices || 5)}</td><td>${relTime(s.last_seen)}</td>
+        <td class="num"><button data-lic="${esc(s.code)}">จัดการสิทธิ์</button></td></tr>`).join('')}</table>`
     : '<div class="empty">ยังไม่มีสาขา</div>';
   $('acc-shop').innerHTML = shops.map((s) => `<option value="${esc(s.code)}">${esc(s.name)} (${esc(s.code)})</option>`).join('');
-  await renderAccounts();
+  await Promise.all([renderAccounts(), renderLicenses()]);
 }
+
+async function renderLicenses() {
+  const { licenses } = await api('/licenses');
+  $('key-table').innerHTML = licenses.length
+    ? `<table><tr><th>รหัสต่ออายุ</th><th>แพ็กเกจ</th><th>สถานะ</th><th>หมายเหตุ</th><th>สร้างเมื่อ</th><th></th></tr>
+      ${licenses.map((k) => `<tr><td><code>${esc(k.code)}</code></td><td>${esc(PLAN_TH[k.plan] || k.plan)}${k.days ? ` (${k.days} วัน)` : ''}</td>
+        <td>${k.used_shop_id ? `<span class="tag off">ใช้แล้ว (${esc(k.shop_code || '-')})</span>` : '<span class="tag ok">พร้อมใช้</span>'}</td>
+        <td>${esc(k.note) || '<span class="muted">-</span>'}</td>
+        <td>${esc((k.created_at || '').slice(0, 10))}</td>
+        <td class="num">${k.used_shop_id ? '' : `<button class="danger" data-del-key="${esc(k.code)}">ลบ</button>`}</td></tr>`).join('')}</table>`
+    : '<div class="empty">ยังไม่มีรหัสต่ออายุ</div>';
+}
+
+let licShopCode = '';
+$('sh-table').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-lic]');
+  if (!b) return;
+  const s = shops.find((x) => x.code === b.dataset.lic);
+  if (!s) return;
+  licShopCode = s.code;
+  $('lic-dlg-title').textContent = `จัดการสิทธิ์ · ${s.name} (${s.code})`;
+  $('lic-dlg-cur').innerHTML = `ปัจจุบัน: ${fmtLicTag(s)} · ใช้ได้ถึง ${fmtExp(s)}`;
+  $('lic-dlg-max').value = s.max_devices || 5;
+  $('lic-dlg-err').textContent = '';
+  $('lic-dialog').showModal();
+});
+$('lic-dlg-cancel').addEventListener('click', () => $('lic-dialog').close());
+async function submitShopLicense(payload) {
+  $('lic-dlg-err').textContent = '';
+  try {
+    await api(`/shops/${encodeURIComponent(licShopCode)}/license`, {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, max_devices: Number($('lic-dlg-max').value) || 5 }),
+    });
+    $('lic-dialog').close();
+    toast('อัปเดตสิทธิ์การใช้งานแล้ว');
+    await renderShops();
+  } catch (err) {
+    $('lic-dlg-err').textContent = err.message;
+  }
+}
+$('lic-dlg-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  submitShopLicense({});
+});
+$('lic-dlg-form').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-lic-act]');
+  if (!b) return;
+  if (b.dataset.plan === 'SUSPENDED' && !confirm(`ระงับสิทธิ์การใช้งานสาขา ${licShopCode}?`)) return;
+  submitShopLicense({ action: b.dataset.licAct, plan: b.dataset.plan });
+});
+
+$('key-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = e.submitter || e.target.querySelector('button[type=submit]');
+  btn.disabled = true;
+  try {
+    const { license } = await api('/licenses', {
+      method: 'POST',
+      body: JSON.stringify({ plan: $('key-plan').value, note: $('key-note').value.trim() }),
+    });
+    $('key-note').value = '';
+    $('key-created').innerHTML = `<div class="token-box" style="margin:0 0 14px"><b>สร้างรหัสต่ออายุแล้ว (${esc(PLAN_TH[license.plan] || license.plan)})</b>
+      <code>${esc(license.code)}</code>
+      <button type="button" id="key-copy">คัดลอกรหัส</button> <button type="button" id="key-close">ปิด</button></div>`;
+    $('key-copy').onclick = () => navigator.clipboard?.writeText(license.code).then(() => toast('คัดลอกรหัสแล้ว'));
+    $('key-close').onclick = () => ($('key-created').innerHTML = '');
+    await renderLicenses();
+  } catch {} finally {
+    btn.disabled = false;
+  }
+});
+$('key-table').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-del-key]');
+  if (!b) return;
+  const code = b.dataset.delKey;
+  if (!confirm(`ลบรหัส ${code}?`)) return;
+  await api(`/licenses/${encodeURIComponent(code)}`, { method: 'DELETE' });
+  toast('ลบรหัสแล้ว');
+  renderLicenses().catch(() => {});
+});
 
 async function renderAccounts() {
   const { accounts } = await api('/accounts');
   $('acc-table').innerHTML = accounts.length
-    ? `<table><tr><th>Username</th><th>สาขา</th><th>สร้างเมื่อ</th><th>สถานะ</th><th></th></tr>
+    ? `<table><tr><th>ชื่อผู้ใช้</th><th>สาขา</th><th>สร้างเมื่อ</th><th>สถานะ</th><th></th></tr>
       ${accounts.map((a) => {
         const locked = a.locked_until && new Date(a.locked_until) > new Date();
         return `<tr><td><b>${esc(a.username)}</b></td><td>${esc(a.shop_name)} (${esc(a.shop_code)})</td>
@@ -618,16 +771,16 @@ $('sh-form').addEventListener('submit', async (e) => {
   const name = $('sh-name').value.trim();
   const username = $('sh-user').value.trim();
   const password = $('sh-pass').value;
-  if ((username || password) && !(username && password)) return toast('ใส่ username และ password ของสาขาให้ครบ หรือเว้นว่างทั้งคู่', true);
+  if ((username || password) && !(username && password)) return toast('ใส่ชื่อผู้ใช้และรหัสผ่านของสาขาให้ครบ หรือเว้นว่างทั้งคู่', true);
   const btn = e.submitter || e.target.querySelector('button[type=submit]');
   btn.disabled = true;
   try {
-    const d = await api('/shops', { method: 'POST', body: JSON.stringify({ code, name, username: username || undefined, password: password || undefined }) });
+    const d = await api('/shops', { method: 'POST', body: JSON.stringify({ code, name, plan: $('sh-plan').value, username: username || undefined, password: password || undefined }) });
     $('sh-form').reset();
     await renderShops();
     showCreated(`สร้างสาขา ${d.shop.name} (${d.shop.code}) แล้ว`, d.username
-      ? [`บัญชีสาขา: <b>${esc(d.username)}</b> · ใช้เชื่อมเครื่องในโปรแกรมที่ ตั้งค่า → ฐานข้อมูลกลาง`]
-      : ['ยังไม่มีบัญชีสาขา · สร้างได้ที่การ์ด "บัญชีสาขา" หรือเชื่อมเครื่องด้วยบัญชีเจ้าของ']);
+      ? [`บัญชีสาขา: <b>${esc(d.username)}</b> · ใช้เข้าสู่ระบบในโปรแกรม PackPOS ได้ทันที`]
+      : ['ยังไม่มีบัญชีสาขา · สร้างได้ที่ส่วน "บัญชีสาขา" หรือใช้บัญชีเจ้าของเข้าสู่ระบบ']);
   } catch {} finally {
     btn.disabled = false;
   }
@@ -674,7 +827,7 @@ $('pw-form').addEventListener('submit', async (e) => {
     headers: { authorization: 'Bearer ' + localStorage.getItem(TOKEN_KEY), 'content-type': 'application/json' },
     body: JSON.stringify({ old_password: $('pw-old').value, new_password: $('pw-new').value }),
   }).catch(() => null);
-  if (!res) return ($('pw-err').textContent = 'เชื่อมต่อ server ไม่ได้');
+  if (!res) return ($('pw-err').textContent = 'เชื่อมต่อระบบไม่ได้');
   if (res.status === 401) return logout();
   const data = await res.json().catch(() => ({}));
   if (!data.ok) return ($('pw-err').textContent = data.error || 'เปลี่ยนรหัสผ่านไม่สำเร็จ');
@@ -705,7 +858,7 @@ $('login-form').addEventListener('submit', async (e) => {
     body: JSON.stringify({ username: $('login-user').value.trim(), password: $('login-pass').value }),
   }).catch(() => null);
   if (btn) btn.disabled = false;
-  if (!res) return ($('login-err').textContent = 'เชื่อมต่อ server ไม่ได้');
+  if (!res) return ($('login-err').textContent = 'เชื่อมต่อระบบไม่ได้');
   const data = await res.json().catch(() => ({}));
   if (!data.ok) {
     $('login-pass').value = '';

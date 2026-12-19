@@ -2,6 +2,7 @@
 // มีเน็ตเมื่อไหร่ → ส่งคิว (outbox) ขึ้น server แล้วดึงของเครื่องอื่นลงมา
 const { randomUUID } = require('crypto');
 const db = require('./db');
+const license = require('./license');
 
 // server กลางของ PackPOS (เปลี่ยนตอนทดสอบได้ด้วย env PACKPOS_SERVER)
 const SERVER_URL = process.env.PACKPOS_SERVER || 'https://box-stock-sync.fippo.workers.dev';
@@ -30,6 +31,7 @@ function emit(extra = {}) {
     pending: db.pendingCount(),
     last_sync: c.last_sync,
     shop: c.shop_id ? { id: c.shop_id, code: c.shop_code, name: c.shop_label } : null,
+    license: license.getLicenseStatus(),
     changed: false,
     ...extra,
   });
@@ -49,10 +51,10 @@ async function api(cfg, path, body) {
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch (e) {
-    throw Object.assign(new Error('เชื่อมต่อ server ไม่ได้ (ออฟไลน์?)'), { offline: true, cause: e });
+    throw Object.assign(new Error('เชื่อมต่ออินเทอร์เน็ตไม่ได้'), { offline: true, cause: e });
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data.ok) throw Object.assign(new Error(data.error || `server ตอบ ${res.status}`), { status: res.status });
+  if (!res.ok || !data.ok) throw Object.assign(new Error(data.error || 'ไม่สามารถเชื่อมต่อระบบได้'), { status: res.status });
   return data;
 }
 
@@ -67,7 +69,7 @@ async function listShops({ username, password }) {
  * เก็บแค่กุญแจเครื่อง ไม่เก็บรหัสผ่าน
  */
 async function connect({ username, password, shop_code }) {
-  if (!username || !password) throw new Error('กรอก username และ password');
+  if (!username || !password) throw new Error('กรุณากรอกชื่อผู้ใช้และรหัสผ่าน');
   if (!shop_code) throw new Error('เลือกสาขา');
   const current = db.getSyncConfig();
   if (current.shop_code && current.shop_code !== shop_code) {
@@ -80,10 +82,27 @@ async function connect({ username, password, shop_code }) {
   }
   const res = await api({ server_url: SERVER_URL }, '/device/login', { username, password, shop_code, device_id: deviceId });
   db.setSyncConfig({ server_url: SERVER_URL, token: res.token, device_no: String(res.device_no), last_error: '' });
+  if (res.license) license.saveLicense(res.license);
   db.attachShop(res.shop);
   start();
   await syncNow();
   return { ...res.shop, device_no: res.device_no };
+}
+
+async function refreshLicense() {
+  if (!configured()) return license.getLicenseStatus();
+  const res = await api(db.getSyncConfig(), '/me');
+  if (res.license) license.saveLicense(res.license);
+  emit();
+  return license.getLicenseStatus();
+}
+
+async function redeemLicense(code) {
+  if (!configured()) throw new Error('ยังไม่ได้เชื่อมต่อสาขา');
+  const res = await api(db.getSyncConfig(), '/license/redeem', { code });
+  if (res.license) license.saveLicense(res.license);
+  emit();
+  return license.getLicenseStatus();
 }
 
 async function pushAll(cfg) {
@@ -100,6 +119,7 @@ async function pullAll(cfg) {
   for (;;) {
     const cursors = Object.fromEntries(Object.keys(db.SYNC_TABLES).map((t) => [t, db.getCursor(t)]));
     const res = await api(cfg, '/pull', { cursors });
+    if (res.license) license.saveLicense(res.license);
     if (Object.values(res.changes || {}).some((rows) => rows.length)) {
       db.applyPulled(res.changes);
       changed = true;
@@ -166,4 +186,4 @@ const getStatus = () => {
   return { ...status };
 };
 
-module.exports = { init, listShops, connect, syncNow, kick, stop, getStatus };
+module.exports = { init, listShops, connect, syncNow, kick, stop, getStatus, refreshLicense, redeemLicense };

@@ -29,6 +29,22 @@ async function call(fn, ...args) {
   return res.data;
 }
 
+/** กล่องยืนยันในธีมของแอพ (แทน window.confirm) */
+function askConfirm({ title = 'ยืนยัน', message = '', okText = 'ยืนยัน', cancelText = 'ยกเลิก', danger = false } = {}) {
+  return new Promise((resolve) => {
+    const dlg = $('confirm-dialog');
+    $('confirm-title').textContent = title;
+    $('confirm-msg').textContent = message;
+    $('confirm-cancel').textContent = cancelText;
+    const okBtn = $('confirm-ok');
+    okBtn.textContent = okText;
+    okBtn.className = danger ? 'danger' : 'primary';
+    const onClose = () => resolve(dlg.returnValue === 'ok');
+    dlg.addEventListener('close', onClose, { once: true });
+    dlg.showModal();
+  });
+}
+
 const label = (p) => [p.name, p.size && `เบอร์ ${p.size}`].filter(Boolean).join(' ');
 const isLow = (p) => p.min_qty > 0 && p.stock_qty <= p.min_qty;
 const findProduct = (id) => products.find((p) => p.id === String(id));
@@ -84,7 +100,13 @@ let cart = []; // [{ product_id, qty }]
 let payment = 'CASH';
 let sellCat = ''; // '' = ทั้งหมด
 
-const cartTotal = () => r2(cart.reduce((s, l) => s + (findProduct(l.product_id)?.price || 0) * l.qty, 0));
+const cartSubtotal = () => r2(cart.reduce((s, l) => s + (findProduct(l.product_id)?.price || 0) * l.qty, 0));
+const cartDiscount = () => {
+  const sub = cartSubtotal();
+  const raw = r2(Math.max(0, Number($('cart-discount')?.value) || 0));
+  return Math.min(raw, sub);
+};
+const cartTotal = () => r2(Math.max(0, cartSubtotal() - cartDiscount()));
 const cartCount = () => cart.reduce((s, l) => s + l.qty, 0);
 
 async function renderToday() {
@@ -187,7 +209,7 @@ function renderPayment() {
     }
     canPay = canPay && raw !== '' && paid >= total;
   }
-  $('cart-pay').disabled = !canPay;
+  $('cart-pay').disabled = !canPay || Boolean(licenseState.read_only);
 }
 
 function setQty(pid, qty) {
@@ -204,11 +226,13 @@ function setQty(pid, qty) {
   renderSell();
 }
 
-function clearCart(ask = true) {
-  if (ask && cart.length && !confirm('ล้างสินค้าในตะกร้าทั้งหมด?')) return;
+async function clearCart(ask = true) {
+  if (ask && cart.length && !(await askConfirm({ title: 'ล้างตะกร้า', message: 'ต้องการล้างสินค้าในตะกร้าทั้งหมด?', okText: 'ล้างตะกร้า', danger: true }))) return;
   cart = [];
   payment = 'CASH';
   $('cash-paid').value = '';
+  $('cart-discount').value = '';
+  $('cart-note').value = '';
   renderSell();
 }
 
@@ -250,6 +274,11 @@ $('cash-quick').addEventListener('click', (e) => {
   renderPayment();
 });
 $('cash-paid').addEventListener('input', renderPayment);
+$('cart-discount').addEventListener('input', () => {
+  $('cart-total').textContent = money(cartTotal());
+  renderQuickCash();
+  renderPayment();
+});
 $('cash-paid').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !$('cart-pay').disabled) $('cart-pay').click();
 });
@@ -291,7 +320,14 @@ $('cart-pay').addEventListener('click', async () => {
   try {
     const { sale, print } = await call(
       'createSale',
-      { items: cart, payment, paid: $('cash-paid').value, staff: $('sell-staff').value },
+      {
+        items: cart,
+        payment,
+        paid: $('cash-paid').value,
+        discount: cartDiscount(),
+        note: $('cart-note').value,
+        staff: $('sell-staff').value,
+      },
       $('sell-print').checked
     );
     rememberSellStaff();
@@ -324,6 +360,12 @@ function renderHome() {
     : `<tr><td colspan="6" class="empty">${products.length ? 'ไม่พบสินค้า' : 'ยังไม่มีสินค้า ไปเพิ่มที่เมนู "สินค้า"'}</td></tr>`;
 }
 $('home-search').addEventListener('input', renderHome);
+$('home-export').addEventListener('click', async () => {
+  try {
+    const f = await call('exportCsv', { kind: 'stock' });
+    if (f) toast('ส่งออกไฟล์เรียบร้อย');
+  } catch {}
+});
 $('home-body').addEventListener('click', async (e) => {
   const b = e.target.closest('button[data-act]');
   if (!b) return;
@@ -355,6 +397,7 @@ function setMoveType(type) {
   $('move-qty-label').textContent = type === 'ADJUST' ? 'ยอดที่นับได้จริง' : 'จำนวน';
   $('move-person-label').textContent = type === 'IN' ? 'ผู้รับ' : type === 'OUT' ? 'ผู้เบิก' : 'ผู้นับ';
   $('move-submit').textContent = `บันทึก${TYPE_TH[type]}`;
+  $('move-submit').disabled = Boolean(licenseState.read_only);
   updateMoveStock();
 }
 
@@ -558,6 +601,7 @@ $('his-to').value = today();
 
 async function renderHistory() {
   document.querySelectorAll('#his-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === hisTab));
+  document.querySelectorAll('.sales-only').forEach((el) => (el.hidden = hisTab !== 'sales'));
   document.querySelectorAll('.moves-only').forEach((el) => (el.hidden = hisTab !== 'moves'));
   $('his-sales').hidden = hisTab !== 'sales';
   $('his-moves').hidden = hisTab !== 'moves';
@@ -566,7 +610,8 @@ async function renderHistory() {
 }
 
 async function renderSalesHistory(range) {
-  const [rows, sum] = await Promise.all([call('listSales', range), call('salesSummary', range)]);
+  const filter = { ...range, status: $('his-status').value, q: $('his-search').value };
+  const [rows, sum] = await Promise.all([call('listSales', filter), call('salesSummary', filter)]);
   $('sales-summary').innerHTML = `
     <div><span>จำนวนบิล</span><b>${sum.bills || 0}</b></div>
     <div><span>ยอดขายรวม</span><b>${money(sum.total)}</b></div>
@@ -578,7 +623,7 @@ async function renderSalesHistory(range) {
         .map(
           (s) => `<tr class="${s.status === 'VOID' ? 'void' : ''}">
             <td>${esc(s.receipt_no)}</td><td>${esc(s.created_at.slice(0, 16))}</td>
-            <td>${esc(s.items_text)}</td>
+            <td>${esc(s.items_text)}${Number(s.discount) > 0 ? `<span class="sale-meta">ส่วนลด -${money(s.discount)}</span>` : ''}${s.note ? `<span class="sale-meta">หมายเหตุ: ${esc(s.note)}</span>` : ''}</td>
             <td class="r">${money(s.total)}</td>
             <td>${PAY_TH[s.payment]}</td>
             <td>${esc(s.staff)}</td>
@@ -630,7 +675,24 @@ $('his-tabs').addEventListener('click', (e) => {
   hisTab = b.dataset.tab;
   renderHistory();
 });
-['his-from', 'his-to', 'his-product', 'his-type'].forEach((id) => $(id).addEventListener('change', renderHistory));
+['his-from', 'his-to', 'his-status', 'his-product', 'his-type'].forEach((id) => $(id).addEventListener('change', renderHistory));
+$('his-search').addEventListener('input', renderHistory);
+$('his-print-summary').addEventListener('click', async () => {
+  try {
+    const r = await call('printDailySummary', { from: $('his-from').value, to: $('his-to').value });
+    r.ok ? toast('ส่งปริ้นใบสรุปยอดแล้ว') : toast(`ปริ้นไม่สำเร็จ: ${r.error || ''}`, true);
+  } catch {}
+});
+$('his-export').addEventListener('click', async () => {
+  try {
+    const range = { from: $('his-from').value, to: $('his-to').value };
+    const filter = hisTab === 'sales'
+      ? { ...range, status: $('his-status').value, q: $('his-search').value }
+      : { ...range, product_id: $('his-product').value || undefined, type: $('his-type').value };
+    const f = await call('exportCsv', { kind: hisTab, filter });
+    if (f) toast('ส่งออกไฟล์เรียบร้อย');
+  } catch {}
+});
 
 async function printDoc(kind, id, preview) {
   const r = await call(kind === 'sale' ? 'printSale' : 'printMovement', id, preview);
@@ -698,7 +760,7 @@ $('staff-list').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-del]');
   if (!b) return;
   const name = staff[Number(b.dataset.del)];
-  if (!confirm(`ลบ "${name}" ออกจากรายชื่อพนักงาน?`)) return;
+  if (!(await askConfirm({ title: 'ลบรายชื่อพนักงาน', message: `ต้องการลบ "${name}" ออกจากรายชื่อพนักงาน?`, okText: 'ลบ', danger: true }))) return;
   try {
     staff = await call('saveStaff', staff.filter((n) => n !== name));
     renderStaff();
@@ -744,7 +806,7 @@ $('set-test').addEventListener('click', async () => {
 $('set-backup').addEventListener('click', async () => {
   try {
     const f = await call('backup');
-    if (f) toast(`Backup ไว้ที่ ${f}`);
+    if (f) toast('สำรองข้อมูลเรียบร้อย');
   } catch {}
 });
 $('set-restore').addEventListener('click', async () => {
@@ -779,26 +841,27 @@ function renderSyncStatus(st) {
   const el = $('sync-status');
   let text, ico, cls = st.state;
   if (st.state === 'off') [ico, text] = ['cloudOff', 'ยังไม่เชื่อมต่อ'];
-  else if (st.state === 'syncing') [ico, text] = ['refresh', 'กำลัง sync…'];
-  else if (st.state === 'offline') [ico, text] = ['cloudOff', `ออฟไลน์ · รอส่ง ${st.pending}`];
-  else if (st.state === 'error') [ico, text] = ['alert', 'sync ผิดพลาด'];
-  else if (st.pending) [ico, text, cls] = ['cloud', `รอส่ง ${st.pending}`, 'pending'];
-  else [ico, text] = ['cloud', `sync แล้ว ${hhmm(st.last_sync)}`];
+  else if (st.state === 'syncing') [ico, text] = ['refresh', 'กำลังอัปเดต…'];
+  else if (st.state === 'offline') [ico, text] = ['cloudOff', st.pending ? `ออฟไลน์ · รอส่ง ${st.pending}` : 'ออฟไลน์'];
+  else if (st.state === 'error') [ico, text] = ['alert', 'เชื่อมต่อมีปัญหา'];
+  else if (st.pending) [ico, text, cls] = ['cloud', `รออัปเดต ${st.pending}`, 'pending'];
+  else [ico, text] = ['cloud', `อัปเดตแล้ว ${hhmm(st.last_sync)}`];
   el.innerHTML = `${icon(ico)}<span>${esc(text)}</span>`;
-  el.title = [text, st.shop ? `ร้าน ${st.shop.name} (${st.shop.code})` : '', st.error].filter(Boolean).join('\n');
+  el.title = [text, st.shop ? `สาขา ${st.shop.name}` : '', st.error].filter(Boolean).join('\n');
   el.className = `sync-status ${cls}`;
   const detail = $('sync-detail');
   if (detail) {
     detail.textContent = [
-      st.last_sync ? `sync ล่าสุด ${new Date(st.last_sync).toLocaleString('th-TH')}` : 'ยังไม่เคย sync',
-      `รอส่ง ${st.pending} รายการ`,
-      st.error ? `ข้อผิดพลาด: ${st.error}` : '',
+      st.last_sync ? `อัปเดตล่าสุด ${new Date(st.last_sync).toLocaleString('th-TH')}` : 'ยังไม่ได้อัปเดตข้อมูล',
+      st.pending ? `รออัปเดต ${st.pending} รายการ` : '',
+      st.error || '',
     ].filter(Boolean).join(' · ');
   }
 }
 
 window.api.onSyncStatus(async (st) => {
   renderSyncStatus(st);
+  if (st.license) renderLicense(st.license);
   // มีข้อมูลใหม่จากเครื่องอื่น → โหลดหน้าที่ดูอยู่ใหม่ (ยกเว้นหน้าที่กำลังกรอกฟอร์ม หรือยังอยู่หน้า login)
   if (!$('app-shell').hidden && st.changed && ['sell', 'home', 'history', 'products'].includes(currentPage)) {
     await Promise.all([loadProducts(), loadStaff()]);
@@ -807,11 +870,82 @@ window.api.onSyncStatus(async (st) => {
   }
 });
 
+// ---------- สิทธิ์การใช้งาน (License) ----------
+const PLAN_TH = { TRIAL: 'ทดลองใช้', MONTHLY: 'รายเดือน', YEARLY: 'รายปี', LIFETIME: 'ถาวร', SUSPENDED: 'ถูกระงับ' };
+let licenseState = { state: 'active', plan: 'LIFETIME', read_only: false };
+
+function fmtThaiDay(iso) {
+  if (!iso) return '';
+  return new Date(iso).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function renderLicense(lic) {
+  if (!lic) return;
+  licenseState = lic;
+  const banner = $('license-banner');
+  const txt = $('license-banner-text');
+  const showBanner = lic.state !== 'active';
+  banner.hidden = !showBanner;
+  if (showBanner) {
+    banner.className = 'license-banner ' + (lic.state === 'expiring' ? 'warn' : 'danger');
+    if (lic.state === 'expiring') txt.textContent = `สิทธิ์การใช้งานจะหมดอายุใน ${lic.days_left} วัน (ถึง ${fmtThaiDay(lic.expires_at)})`;
+    else if (lic.state === 'grace') txt.textContent = `สิทธิ์การใช้งานหมดอายุแล้ว (ช่วงผ่อนผันเหลือ ${lic.grace_left} วัน) กรุณาต่ออายุ`;
+    else if (lic.state === 'suspended') txt.textContent = 'สิทธิ์การใช้งานสาขานี้ถูกระงับชั่วคราว — ใช้งานได้เฉพาะดูข้อมูลและส่งออกรายงาน';
+    else if (lic.state === 'clock_tampered') txt.textContent = 'เวลาในเครื่องไม่ถูกต้อง กรุณาปรับเวลาให้ตรงและกด "ตรวจสอบสิทธิ์"';
+    else txt.textContent = 'สิทธิ์การใช้งานหมดอายุแล้ว — ใช้งานได้เฉพาะดูข้อมูลและส่งออกรายงาน';
+  }
+  const info = $('license-info');
+  if (info) {
+    const planLabel = PLAN_TH[lic.plan] || lic.plan;
+    const expLabel = lic.plan === 'LIFETIME' ? 'ไม่จำกัดเวลา' : lic.expires_at ? `ใช้ได้ถึง ${fmtThaiDay(lic.expires_at)}` : '';
+    info.innerHTML = `แพ็กเกจ: <b>${esc(planLabel)}</b>${expLabel ? ` · ${esc(expLabel)}` : ''}`;
+  }
+  if ($('cart-pay')) renderPayment();
+  if ($('move-submit')) $('move-submit').disabled = Boolean(lic.read_only);
+}
+
+function openLicenseDialog() {
+  $('license-code').value = '';
+  $('license-err').textContent = '';
+  $('license-dialog').showModal();
+  $('license-code').focus();
+}
+$('license-open').addEventListener('click', openLicenseDialog);
+$('license-banner-redeem').addEventListener('click', openLicenseDialog);
+$('license-cancel').addEventListener('click', () => $('license-dialog').close());
+$('license-banner-check').addEventListener('click', async () => {
+  try {
+    const lic = await call('licenseCheck');
+    renderLicense(lic);
+    toast(lic.read_only ? 'สิทธิ์การใช้งานยังไม่เปิดใช้งาน' : 'ตรวจสอบสิทธิ์เรียบร้อย');
+  } catch {}
+});
+$('license-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = $('license-submit');
+  const code = $('license-code').value.trim();
+  $('license-err').textContent = '';
+  if (!code) return ($('license-err').textContent = 'กรุณากรอกรหัสต่ออายุ');
+  btn.disabled = true;
+  btn.textContent = 'กำลังเปิดใช้งาน…';
+  try {
+    const lic = await syncCall('licenseRedeem', code);
+    renderLicense(lic);
+    $('license-dialog').close();
+    toast('ต่ออายุสิทธิ์การใช้งานเรียบร้อยแล้ว');
+  } catch (err) {
+    $('license-err').textContent = err.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'เปิดใช้งาน';
+  }
+});
+
 async function renderSyncSettings() {
   const cfg = await call('syncConfig');
   $('sync-connected').hidden = !cfg.connected;
   $('sync-shop').innerHTML = cfg.connected
-    ? `เชื่อมต่อกับสาขา <b>${esc(cfg.shop_label)}</b> (รหัส ${esc(cfg.shop_code)}) · เครื่องที่ ${esc(cfg.device_no)} · เลขบิล ${esc(cfg.shop_code + cfg.device_no)}-R-…`
+    ? `สาขา <b>${esc(cfg.shop_label)}</b> (${esc(cfg.shop_code)}) · เครื่องที่ ${esc(cfg.device_no)}`
     : '';
   renderSyncStatus(await call('syncStatus'));
 }
@@ -838,7 +972,9 @@ async function enterApp() {
   $('login-screen').hidden = true;
   $('app-shell').hidden = false;
   await refreshBrand();
-  renderSyncStatus(await call('syncStatus'));
+  const [st, lic] = await Promise.all([call('syncStatus'), call('licenseStatus')]);
+  renderSyncStatus(st);
+  renderLicense(lic);
   await go('sell');
   $('sell-search').focus();
 }
@@ -851,9 +987,9 @@ async function syncCall(fn, ...args) {
 }
 
 async function connectShop(cred, shopCode, btn) {
-  btn.textContent = 'กำลังเชื่อมต่อ…';
+  btn.textContent = 'กำลังเข้าใช้งาน…';
   const shop = await syncCall('syncConnect', { ...cred, shop_code: shopCode });
-  toast(`เชื่อมต่อสาขา ${shop.name} แล้ว · เครื่องที่ ${shop.device_no}`);
+  toast(`เข้าใช้งานสาขา ${shop.name} แล้ว`);
   $('sync-pass').value = '';
   await enterApp();
 }
@@ -863,28 +999,28 @@ $('sync-login').addEventListener('submit', async (e) => {
   const btn = $('sync-connect');
   const cred = { username: $('sync-user').value.trim(), password: $('sync-pass').value };
   $('sync-err').textContent = '';
-  if (!cred.username || !cred.password) return ($('sync-err').textContent = 'กรอก username และ password');
+  if (!cred.username || !cred.password) return ($('sync-err').textContent = 'กรุณากรอกชื่อผู้ใช้และรหัสผ่าน');
   btn.disabled = true;
   try {
     let shopCode = $('sync-shop-select').value;
     if ($('sync-shop-row').hidden) {
       btn.textContent = 'กำลังเข้าสู่ระบบ…';
       const shops = await syncCall('syncShops', cred);
-      if (!shops.length) throw new Error('ยังไม่มีสาขา ให้สร้างสาขาในหน้าเว็บเจ้าของก่อน');
+      if (!shops.length) throw new Error('ยังไม่มีสาขาในระบบ');
       // บัญชีสาขาเห็นสาขาเดียว → เชื่อมต่อทันที ไม่ต้องเลือก
       if (shops.length === 1) return await connectShop(cred, shops[0].code, btn);
       $('sync-shop-select').innerHTML = shops.map((s) => `<option value="${esc(s.code)}">${esc(s.name)} (${esc(s.code)})</option>`).join('');
       $('sync-shop-row').hidden = false;
       $('sync-back').hidden = false;
       $('sync-user').disabled = $('sync-pass').disabled = true;
-      btn.textContent = 'เชื่อมต่อสาขานี้';
+      btn.textContent = 'เข้าใช้งานสาขานี้';
       $('sync-shop-select').focus();
     } else {
       await connectShop(cred, shopCode, btn);
     }
   } catch (err) {
     $('sync-err').textContent = err.message;
-    btn.textContent = $('sync-shop-row').hidden ? 'เข้าสู่ระบบ' : 'เชื่อมต่อสาขานี้';
+    btn.textContent = $('sync-shop-row').hidden ? 'เข้าสู่ระบบ' : 'เข้าใช้งานสาขานี้';
   } finally {
     btn.disabled = false;
   }
@@ -896,16 +1032,14 @@ $('sync-logout').addEventListener('click', async () => {
   try {
     const [cfg, st] = await Promise.all([call('syncConfig'), call('syncStatus')]);
     const lines = [
-      `ออกจากระบบสาขา ${cfg.shop_label || ''} (${cfg.shop_code || ''})?`,
+      `ต้องการออกจากระบบสาขา ${cfg.shop_label || ''}?`,
       '',
-      '• ข้อมูลในเครื่องนี้จะถูกล้างเพื่อให้เชื่อมต่อสาขาใหม่ได้',
-      '• ระบบจะสำรองฐานข้อมูลเดิมไว้ที่ stock.db.before-logout อัตโนมัติ',
-      '• การตั้งค่าเครื่องพิมพ์จะยังคงอยู่',
+      'ข้อมูลในเครื่องนี้จะถูกล้างเพื่อเปลี่ยนไปใช้งานสาขาอื่นได้',
     ];
     if (st.pending > 0) {
-      lines.unshift(`⚠️ คำเตือน: ยังมีรายการรอ sync ${st.pending} รายการที่ยังไม่ถูกส่งขึ้นเซิร์ฟเวอร์ (แนะนำให้กด "Sync ตอนนี้" ก่อน)\n`);
+      lines.unshift(`⚠️ ยังมีข้อมูล ${st.pending} รายการที่ยังไม่ได้อัปเดตขึ้นระบบ แนะนำให้รอเชื่อมต่อเน็ตก่อนออกจากระบบ\n`);
     }
-    if (!confirm(lines.join('\n'))) return;
+    if (!(await askConfirm({ title: 'ออกจากระบบ', message: lines.join('\n'), okText: 'ออกจากระบบ', danger: true }))) return;
     await call('syncLogout');
     cart = [];
     products = [];
@@ -933,15 +1067,15 @@ function renderUpdate(st) {
   btn.innerHTML = ready ? `${icon('download')}<span>อัปเดต v${esc(st.version)}<br>กดเพื่อรีสตาร์ท</span>` : '';
   $('update-install').hidden = !ready;
   const text = {
-    dev: 'โหมดพัฒนา (เช็คอัปเดตเฉพาะโปรแกรมที่ติดตั้งบน Windows)',
-    idle: 'ยังไม่ได้เช็ค',
-    checking: 'กำลังเช็คเวอร์ชันใหม่…',
+    dev: 'พร้อมใช้งาน',
+    idle: 'ยังไม่ได้ตรวจสอบ',
+    checking: 'กำลังตรวจสอบ…',
     latest: 'เป็นเวอร์ชันล่าสุดแล้ว',
     downloading: `กำลังดาวน์โหลด v${st.version} · ${st.percent || 0}%`,
-    ready: `v${st.version} ดาวน์โหลดเสร็จแล้ว กดรีสตาร์ทเพื่อติดตั้ง (หรือจะติดตั้งเองตอนปิดโปรแกรม)`,
-    error: `เช็คอัปเดตไม่สำเร็จ: ${st.error || ''}`,
+    ready: `พร้อมอัปเดตเป็น v${st.version}`,
+    error: 'ตรวจสอบอัปเดตไม่สำเร็จ',
   }[st.state] || '';
-  const checked = st.checked_at ? ` · เช็คล่าสุด ${new Date(st.checked_at).toLocaleString('th-TH')}` : '';
+  const checked = st.checked_at ? ` · ตรวจสอบล่าสุด ${new Date(st.checked_at).toLocaleString('th-TH')}` : '';
   $('update-detail').innerHTML = `เวอร์ชันปัจจุบัน <b>v${esc(appVersion)}</b> · ${esc(text)}${esc(checked)}`;
   $('update-check').disabled = st.state === 'dev' || st.state === 'checking' || st.state === 'downloading';
 }
@@ -949,7 +1083,7 @@ function renderUpdate(st) {
 async function installUpdate() {
   const st = await call('updateStatus');
   if (st.state !== 'ready') return;
-  if (!confirm(`ติดตั้ง PackPOS v${st.version} ตอนนี้?\n\nโปรแกรมจะปิดแล้วเปิดใหม่เองภายในไม่กี่วินาที\nข้อมูลและรายการรอ sync ไม่หาย`)) return;
+  if (!(await askConfirm({ title: `อัปเดตเป็น v${st.version}`, message: 'โปรแกรมจะรีสตาร์ทอัตโนมัติและข้อมูลเดิมจะไม่หาย', okText: 'อัปเดตเลย' }))) return;
   await call('updateInstall');
 }
 $('update-btn').addEventListener('click', () => installUpdate().catch(() => {}));

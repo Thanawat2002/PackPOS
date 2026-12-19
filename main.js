@@ -2,8 +2,9 @@ const { app, BrowserWindow, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const db = require('./db');
-const { buildSlip, buildReceipt } = require('./slip');
+const { buildSlip, buildReceipt, buildDailySummary } = require('./slip');
 const sync = require('./sync');
+const license = require('./license');
 const updater = require('./updater');
 
 // เปลี่ยนชื่อโปรแกรมจาก Box Stock เป็น PackPOS แล้ว แต่ยังใช้โฟลเดอร์ข้อมูลเดิม
@@ -26,6 +27,7 @@ function createWindow() {
     minHeight: 680,
     show: false,
     title: 'PackPOS',
+    icon: path.join(__dirname, 'build', 'icon.png'),
     autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
@@ -99,6 +101,7 @@ handle('products:save', write((p) => db.saveProduct(p)));
 handle('products:active', write((id, active) => db.setProductActive(id, active)));
 
 handle('movements:add', async (m, print) => {
+  license.assertWritable();
   const mv = db.addMovement(m);
   sync.kick();
   let printResult = null;
@@ -113,6 +116,7 @@ handle('movements:print', (id, preview) => {
 });
 
 handle('sales:create', async (sale, print) => {
+  license.assertWritable();
   const created = db.createSale(sale);
   sync.kick();
   const printResult = print ? await printReceipt(created) : null;
@@ -125,6 +129,54 @@ handle('sales:print', (id, preview) => {
   const sale = db.getSale(id);
   if (!sale) throw new Error('ไม่พบบิล');
   return printReceipt(sale, { reprint: !preview, preview });
+});
+handle('sales:printSummary', ({ from, to, preview } = {}) => {
+  const summary = db.salesSummary({ from, to });
+  const items = db.salesItemSummary({ from, to });
+  const printed_at = new Date().toLocaleString('sv-SE').slice(0, 19);
+  const html = buildDailySummary({ from, to, summary, items, printed_at }, db.getSettings());
+  return printHtml(html, { title: `สรุปยอด ${from || ''}`, preview: Boolean(preview) });
+});
+
+const csvCell = (v) => {
+  const s = String(v ?? '');
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+handle('export:csv', async ({ kind, filter } = {}) => {
+  const stamp = new Date().toLocaleString('sv-SE').slice(0, 10);
+  let defaultName, headers, rows;
+  if (kind === 'sales') {
+    defaultName = `packpos-sales-${filter?.from || stamp}.csv`;
+    headers = ['เลขที่บิล', 'วันเวลา', 'รายการ', 'ส่วนลด', 'ยอดสุทธิ', 'ชำระโดย', 'พนักงาน', 'หมายเหตุ', 'สถานะ', 'เหตุผลที่ยกเลิก'];
+    rows = db.listSales(filter).map((s) => [
+      s.receipt_no, s.created_at, s.items_text || '', s.discount || 0, s.total,
+      s.payment === 'TRANSFER' ? 'โอนเงิน' : 'เงินสด', s.staff, s.note || '',
+      s.status === 'VOID' ? 'ยกเลิก' : 'ชำระแล้ว', s.void_reason || '',
+    ]);
+  } else if (kind === 'moves') {
+    const typeTh = { IN: 'รับเข้า', OUT: 'เบิกใช้ในร้าน', ADJUST: 'ปรับยอด', SALE: 'ขาย', VOID: 'ยกเลิกบิล' };
+    defaultName = `packpos-stock-moves-${filter?.from || stamp}.csv`;
+    headers = ['เลขที่เอกสาร', 'วันเวลา', 'ประเภท', 'สินค้า', 'ขนาด', 'จำนวน', 'หน่วย', 'คงเหลือ', 'ผู้ทำรายการ', 'หมายเหตุ'];
+    rows = db.listMovements(filter).map((m) => [
+      m.doc_no, m.created_at, typeTh[m.type] || m.type, m.name, m.size, m.qty, m.unit, m.balance_after, m.person, m.note,
+    ]);
+  } else if (kind === 'stock') {
+    defaultName = `packpos-stock-${stamp}.csv`;
+    headers = ['สินค้า', 'ขนาด', 'หน่วย', 'ราคาขาย', 'คงเหลือ', 'แจ้งเตือนเมื่อ <=', 'สถานะ'];
+    rows = db.listProducts(true).map((p) => [
+      p.name, p.size, p.unit, p.price, p.stock_qty, p.min_qty, p.active ? 'ใช้งาน' : 'ปิดใช้งาน',
+    ]);
+  } else {
+    throw new Error('ประเภทรายงานไม่ถูกต้อง');
+  }
+  const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    defaultPath: defaultName,
+    filters: [{ name: 'CSV (Excel)', extensions: ['csv'] }],
+  });
+  if (canceled) return null;
+  const body = [headers, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
+  fs.writeFileSync(filePath, '\uFEFF' + body, 'utf8');
+  return filePath;
 });
 
 handle('app:version', () => require('./package.json').version);
@@ -144,6 +196,9 @@ handle('sync:config', () => {
 handle('sync:shops', (cred) => sync.listShops(cred));
 handle('sync:connect', (req) => sync.connect(req));
 handle('sync:now', () => sync.syncNow());
+handle('license:status', () => license.getLicenseStatus());
+handle('license:check', () => sync.refreshLicense());
+handle('license:redeem', (code) => sync.redeemLicense(code));
 handle('sync:logout', async () => {
   const file = dbFile();
   const printer = db.getSettings().printer;
@@ -189,7 +244,7 @@ handle('db:restore', async () => {
     type: 'warning',
     buttons: ['ยกเลิก', 'กู้คืน'],
     defaultId: 0,
-    message: 'ข้อมูลปัจจุบันจะถูกแทนที่ด้วยไฟล์ backup ต้องการกู้คืนหรือไม่?',
+    message: 'ข้อมูลปัจจุบันจะถูกแทนที่ด้วยไฟล์สำรอง ต้องการกู้คืนหรือไม่?',
   });
   if (response !== 1) return null;
   const file = dbFile();
