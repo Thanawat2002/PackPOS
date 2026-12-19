@@ -2,7 +2,7 @@
 <html lang="th">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:">
   <title>PackPOS</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -78,6 +78,7 @@
               <input id="cart-note" type="text" placeholder="ไม่บังคับ">
             </label>
           </div>
+          <div class="cart-vat" id="cart-vat-row" hidden><span>VAT 7%</span><span id="cart-vat">0.00</span></div>
           <div class="cart-total"><span>รวม <span id="cart-count">0</span> ชิ้น</span><b id="cart-total">0.00</b></div>
           <div class="pay-tabs" id="pay-tabs">
             <button type="button" data-pay="CASH" class="active">เงินสด</button>
@@ -197,7 +198,7 @@
           </select>
         </label>
         <div class="filter-actions">
-          <button type="button" id="his-print-summary" class="sales-only">พิมพ์สรุปยอด (58mm)</button>
+          <button type="button" id="his-print-summary" class="sales-only">พิมพ์สรุปยอด</button>
           <button type="button" id="his-export">ส่งออก Excel (CSV)</button>
         </div>
       </div>
@@ -225,13 +226,54 @@
         <label>ชื่อร้าน (หัวใบเสร็จ) <input id="set-shop"></label>
         <label>ที่อยู่ <input id="set-address"></label>
         <label>เบอร์โทร <input id="set-phone"></label>
-        <label>ข้อความท้ายใบเสร็จ <input id="set-footer"></label>
-        <label>เครื่องพิมพ์
-          <select id="set-printer"></select>
+        <label>เลขประจำตัวผู้เสียภาษี <input id="set-tax-id" placeholder="ไม่บังคับ"></label>
+        <label>ภาษีมูลค่าเพิ่ม (VAT 7%)
+          <select id="set-vat">
+            <option value="NONE">ไม่แสดง VAT</option>
+            <option value="INCLUDED">ราคารวม VAT 7% แล้ว (VAT Included)</option>
+            <option value="EXCLUDED">บวก VAT 7% เพิ่มท้ายบิล (VAT Excluded)</option>
+          </select>
         </label>
-        <p class="hint">หากไม่เลือก โปรแกรมจะถามเลือกเครื่องพิมพ์ทุกครั้งที่สั่งปริ้น</p>
+        <label>ข้อความท้ายใบเสร็จ <input id="set-footer"></label>
+        <div class="logo-field">
+          <span class="field-label">โลโก้หัวใบเสร็จ</span>
+          <div class="logo-row">
+            <div class="logo-box" id="set-logo-box"><img id="set-logo-img" hidden alt=""><span id="set-logo-empty" class="hint">ยังไม่มีโลโก้</span></div>
+            <div class="btns">
+              <button type="button" id="set-logo-pick">เลือกรูปโลโก้</button>
+              <button type="button" id="set-logo-clear" class="danger" hidden>ลบโลโก้</button>
+            </div>
+            <input id="set-logo-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+          </div>
+          <p class="hint">ระบบจะปรับเป็นภาพขาว-ดำอัตโนมัติเพื่อให้พิมพ์คมชัดบนกระดาษความร้อน</p>
+        </div>
+        <div class="logo-field">
+          <span class="field-label">QR Code ท้ายใบเสร็จ (ไม่บังคับ)</span>
+          <div class="logo-row">
+            <div class="logo-box" id="set-qr-box"><img id="set-qr-img" hidden alt=""><span id="set-qr-empty" class="hint">ยังไม่มี QR</span></div>
+            <div class="btns">
+              <button type="button" id="set-qr-pick">เลือกรูป QR</button>
+              <button type="button" id="set-qr-clear" class="danger" hidden>ลบ QR</button>
+            </div>
+            <input id="set-qr-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+          </div>
+          <label>ข้อความใต้ QR <input id="set-qr-label" placeholder="เช่น แอดไลน์สอบถาม / สั่งกล่องเพิ่ม"></label>
+        </div>
+        <div class="printer-row">
+          <label>เครื่องพิมพ์
+            <select id="set-printer"></select>
+          </label>
+          <label>ขนาดกระดาษ
+            <select id="set-paper">
+              <option value="58">58mm (มาตรฐาน)</option>
+              <option value="80">80mm (หน้ากว้าง)</option>
+            </select>
+          </label>
+        </div>
+        <p class="hint">หากไม่เลือกเครื่องพิมพ์ โปรแกรมจะถามเลือกทุกครั้งที่สั่งปริ้น</p>
         <div class="btns">
           <button type="submit" class="primary">บันทึก</button>
+          <button type="button" id="set-preview">ดูตัวอย่างใบเสร็จ</button>
           <button type="button" id="set-test">ทดสอบปริ้น</button>
         </div>
       </form>

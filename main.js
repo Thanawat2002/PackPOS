@@ -41,10 +41,11 @@ function createWindow() {
 // ---------- print ----------
 async function printHtml(html, { title = 'ตัวอย่าง', preview = false } = {}) {
   const settings = db.getSettings();
+  const is80 = settings.paper_width === '80';
   const pw = new BrowserWindow({
     show: preview,
-    width: 260,
-    height: 560,
+    width: is80 ? 350 : 260,
+    height: 600,
     title,
     autoHideMenuBar: true,
     webPreferences: { sandbox: true },
@@ -63,7 +64,7 @@ async function printHtml(html, { title = 'ตัวอย่าง', preview = f
         deviceName: settings.printer || undefined,
         printBackground: false,
         margins: { marginType: 'none' },
-        pageSize: { width: 58000, height },
+        pageSize: { width: is80 ? 80000 : 58000, height },
       },
       (ok, reason) => {
         pw.close();
@@ -212,16 +213,23 @@ handle('sync:logout', async () => {
   return true;
 });
 handle('printers:list', async () => (await win.webContents.getPrintersAsync()).map((p) => p.name));
-handle('print:test', () =>
-  printReceipt({
-    receipt_no: 'TEST-000000', payment: 'CASH', status: 'PAID', total: 29, paid: 50, change: 21,
-    created_at: new Date().toLocaleString('sv-SE').slice(0, 19),
-    items: [
-      { name: 'กล่องไปรษณีย์ (ทดสอบ ก้ำ ปุ๋ย น้ำ)', size: '2B', price: 12, qty: 2, subtotal: 24 },
-      { name: 'ถุงไปรษณีย์', size: '25x35', price: 5, qty: 1, subtotal: 5 },
-    ],
-  })
-);
+handle('print:test', (preview = false) => {
+  const s = db.getSettings();
+  const afterDisc = 24;
+  const total = s.vat_mode === 'EXCLUDED' ? Math.round(afterDisc * 107) / 100 : afterDisc;
+  return printReceipt(
+    {
+      receipt_no: 'TEST-000001', payment: 'CASH', status: 'PAID', total, discount: 5, note: 'ตัวอย่างหมายเหตุ', paid: 50, change: Math.round((50 - total) * 100) / 100,
+      created_at: new Date().toLocaleString('sv-SE').slice(0, 19),
+      staff: 'พนักงาน',
+      items: [
+        { name: 'กล่องไปรษณีย์', size: '2B', unit: 'ใบ', price: 12, qty: 2, subtotal: 24 },
+        { name: 'ถุงไปรษณีย์', size: '25x35', unit: 'ใบ', price: 5, qty: 1, subtotal: 5 },
+      ],
+    },
+    { preview: Boolean(preview) }
+  );
+});
 
 handle('db:backup', async () => {
   const stamp = new Date().toLocaleString('sv-SE').slice(0, 16).replace(/[: ]/g, '-');

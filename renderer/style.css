@@ -237,6 +237,7 @@ dialog.done button { width: 100%; }
 .cart-extras { display: grid; grid-template-columns: 112px 1fr; gap: 8px; padding-top: 6px; border-top: 1px solid var(--border); }
 .cart-extras label { font-size: 12px; gap: 2px; }
 .cart-extras input { min-height: 34px; padding: 5px 8px; font-size: 14px; }
+.cart-vat { display: flex; justify-content: space-between; font-size: 13px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .sale-meta { display: block; font-size: 12px; color: var(--text-3); margin-top: 2px; }
 .cart-total { display: flex; justify-content: space-between; align-items: baseline; font-size: 15px; color: var(--text-2); padding-top: 4px; border-top: 1px solid var(--border); }
 .cart-total b { font-size: 32px; color: var(--text); font-variant-numeric: tabular-nums; }
@@ -291,6 +292,12 @@ dialog.done button { width: 100%; }
 .err { color: var(--danger-text); font-size: 14px; min-height: 0; }
 .err:empty { display: none; }
 #update-detail { margin-bottom: 4px; }
+.logo-field { display: flex; flex-direction: column; gap: 6px; }
+.field-label { font-size: 14px; font-weight: 500; color: var(--text-2); }
+.logo-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.logo-box { width: 120px; height: 64px; border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); background: var(--surface-2); display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 4px; }
+.logo-box img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.printer-row { display: grid; grid-template-columns: 1fr 170px; gap: 10px; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

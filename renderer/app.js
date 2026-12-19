@@ -90,9 +90,11 @@ async function go(page) {
 }
 document.querySelectorAll('nav button[data-page]').forEach((b) => b.addEventListener('click', () => go(b.dataset.page)));
 
+let vatMode = 'NONE';
 async function refreshBrand() {
   const s = await call('getSettings');
   $('brand').textContent = s.shop_name || 'PackPOS';
+  vatMode = s.vat_mode || 'NONE';
 }
 
 // ---------- ขาย ----------
@@ -106,7 +108,9 @@ const cartDiscount = () => {
   const raw = r2(Math.max(0, Number($('cart-discount')?.value) || 0));
   return Math.min(raw, sub);
 };
-const cartTotal = () => r2(Math.max(0, cartSubtotal() - cartDiscount()));
+const cartAfterDiscount = () => r2(Math.max(0, cartSubtotal() - cartDiscount()));
+const cartVat = () => (vatMode === 'EXCLUDED' ? r2(cartAfterDiscount() * 0.07) : 0);
+const cartTotal = () => r2(cartAfterDiscount() + cartVat());
 const cartCount = () => cart.reduce((s, l) => s + l.qty, 0);
 
 async function renderToday() {
@@ -169,6 +173,9 @@ function renderCart() {
         .join('')
     : '<div class="cart-empty">กดสินค้าทางซ้ายเพื่อเพิ่มลงตะกร้า</div>';
   $('cart-count').textContent = cartCount();
+  const showVat = vatMode === 'EXCLUDED' && cart.length > 0;
+  $('cart-vat-row').hidden = !showVat;
+  $('cart-vat').textContent = money(cartVat());
   $('cart-total').textContent = money(cartTotal());
   renderQuickCash();
   renderPayment();
@@ -275,6 +282,8 @@ $('cash-quick').addEventListener('click', (e) => {
 });
 $('cash-paid').addEventListener('input', renderPayment);
 $('cart-discount').addEventListener('input', () => {
+  $('cart-vat-row').hidden = !(vatMode === 'EXCLUDED' && cart.length > 0);
+  $('cart-vat').textContent = money(cartVat());
   $('cart-total').textContent = money(cartTotal());
   renderQuickCash();
   renderPayment();
@@ -767,6 +776,94 @@ $('staff-list').addEventListener('click', async (e) => {
   } catch {}
 });
 
+let settingsLogo = '';
+let settingsQr = '';
+
+function renderLogoPreview() {
+  const has = Boolean(settingsLogo);
+  $('set-logo-img').hidden = !has;
+  $('set-logo-img').src = has ? settingsLogo : '';
+  $('set-logo-empty').hidden = has;
+  $('set-logo-clear').hidden = !has;
+}
+
+function renderQrPreview() {
+  const has = Boolean(settingsQr);
+  $('set-qr-img').hidden = !has;
+  $('set-qr-img').src = has ? settingsQr : '';
+  $('set-qr-empty').hidden = has;
+  $('set-qr-clear').hidden = !has;
+}
+
+/** ย่อรูปและแปลงเป็นขาว-ดำคมชัดสำหรับเครื่องพิมพ์ความร้อน (isQr = ขาวดำตัดขาดให้สแกนง่าย) */
+function processThermalImage(file, { maxW = 280, maxH = 140, isQr = false } = {}) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('อ่านไฟล์รูปไม่ได้'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('ไฟล์รูปไม่ถูกต้อง'));
+      img.onload = () => {
+        const scale = Math.min(1, maxW / img.width, maxH / img.height);
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const data = ctx.getImageData(0, 0, w, h);
+        const d = data.data;
+        for (let i = 0; i < d.length; i += 4) {
+          let g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+          g = isQr ? (g < 160 ? 0 : 255) : Math.max(0, Math.min(255, (g - 128) * 1.45 + 128));
+          d[i] = d[i + 1] = d[i + 2] = g;
+        }
+        ctx.putImageData(data, 0, 0);
+        resolve(canvas.toDataURL('image/png'));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+$('set-logo-pick').addEventListener('click', () => $('set-logo-file').click());
+$('set-logo-file').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    settingsLogo = await processThermalImage(file, { maxW: 280, maxH: 140 });
+    renderLogoPreview();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+$('set-logo-clear').addEventListener('click', () => {
+  settingsLogo = '';
+  renderLogoPreview();
+});
+
+$('set-qr-pick').addEventListener('click', () => $('set-qr-file').click());
+$('set-qr-file').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    settingsQr = await processThermalImage(file, { maxW: 240, maxH: 240, isQr: true });
+    renderQrPreview();
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+$('set-qr-clear').addEventListener('click', () => {
+  settingsQr = '';
+  renderQrPreview();
+});
+
 async function renderSettings() {
   renderStaff();
   renderSyncSettings();
@@ -774,10 +871,18 @@ async function renderSettings() {
   $('set-shop').value = s.shop_name;
   $('set-address').value = s.address;
   $('set-phone').value = s.phone;
+  $('set-tax-id').value = s.tax_id || '';
+  $('set-vat').value = ['NONE', 'INCLUDED', 'EXCLUDED'].includes(s.vat_mode) ? s.vat_mode : 'NONE';
   $('set-footer').value = s.footer;
+  settingsLogo = s.logo || '';
+  renderLogoPreview();
+  settingsQr = s.qr_image || '';
+  $('set-qr-label').value = s.qr_label || '';
+  renderQrPreview();
   const names = printers.includes(s.printer) || !s.printer ? printers : [s.printer, ...printers];
   $('set-printer').innerHTML = '<option value="">— ถามทุกครั้ง —</option>' + names.map((n) => `<option>${esc(n)}</option>`).join('');
   $('set-printer').value = s.printer;
+  $('set-paper').value = s.paper_width === '80' ? '80' : '58';
 }
 
 const saveSettingsForm = () =>
@@ -785,8 +890,14 @@ const saveSettingsForm = () =>
     shop_name: $('set-shop').value,
     address: $('set-address').value,
     phone: $('set-phone').value,
+    tax_id: $('set-tax-id').value.trim(),
+    vat_mode: $('set-vat').value,
     footer: $('set-footer').value,
+    logo: settingsLogo,
+    qr_image: settingsQr,
+    qr_label: $('set-qr-label').value.trim(),
     printer: $('set-printer').value,
+    paper_width: $('set-paper').value,
   }).then(refreshBrand);
 
 $('set-form').addEventListener('submit', async (e) => {
@@ -796,10 +907,16 @@ $('set-form').addEventListener('submit', async (e) => {
     toast('บันทึกตั้งค่าแล้ว');
   } catch {}
 });
+$('set-preview').addEventListener('click', async () => {
+  try {
+    await saveSettingsForm();
+    await call('testPrint', true);
+  } catch {}
+});
 $('set-test').addEventListener('click', async () => {
   try {
     await saveSettingsForm();
-    const r = await call('testPrint');
+    const r = await call('testPrint', false);
     r.ok ? toast('ส่งปริ้นทดสอบแล้ว') : toast(`ปริ้นไม่สำเร็จ: ${r.error || ''}`, true);
   } catch {}
 });

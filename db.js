@@ -367,7 +367,9 @@ const createSale = (s) =>
     const subtotalSum = r2(lines.reduce((sum, l) => sum + l.subtotal, 0));
     const discount = r2(Math.max(0, Number(s.discount) || 0));
     if (!Number.isFinite(discount) || discount > subtotalSum) throw new Error('ส่วนลดมากกว่ายอดสินค้าไม่ได้');
-    const total = r2(subtotalSum - discount);
+    const afterDiscount = r2(subtotalSum - discount);
+    const vatMode = getShopSetting('vat_mode') || 'NONE';
+    const total = vatMode === 'EXCLUDED' ? r2(afterDiscount * 1.07) : afterDiscount;
     const payment = s.payment === 'TRANSFER' ? 'TRANSFER' : 'CASH';
     const paid = payment === 'CASH' ? r2(s.paid) : total;
     if (payment === 'CASH' && (!Number.isFinite(paid) || paid < total)) throw new Error('รับเงินไม่พอ');
@@ -493,10 +495,10 @@ function salesItemSummary({ from, to } = {}) {
 
 // ---------- settings ----------
 // ตั้งค่าของร้าน (sync ระหว่างเครื่องในสาขาเดียวกัน)
-const SHOP_KEYS = ['shop_name', 'address', 'phone', 'footer', 'staff'];
-const SHOP_DEFAULTS = { shop_name: 'Flash สายไหม88', address: '', phone: '', footer: 'ขอบคุณค่ะ' };
+const SHOP_KEYS = ['shop_name', 'address', 'phone', 'tax_id', 'vat_mode', 'footer', 'logo', 'qr_image', 'qr_label', 'staff'];
+const SHOP_DEFAULTS = { shop_name: 'PackPOS', address: '', phone: '', tax_id: '', vat_mode: 'NONE', footer: 'ขอบคุณค่ะ', logo: '', qr_image: '', qr_label: '' };
 // ตั้งค่าเฉพาะเครื่องนี้ (ไม่ sync)
-const LOCAL_DEFAULTS = { printer: '' };
+const LOCAL_DEFAULTS = { printer: '', paper_width: '58' };
 
 function getShopSetting(key) {
   return db.prepare('SELECT value FROM shop_settings WHERE shop_id = ? AND key = ?').get(shopId(), key)?.value;
