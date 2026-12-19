@@ -27,6 +27,12 @@
   header nav button { background: none; border: 0; color: #cbd2d9; padding: 14px 12px; border-radius: 0; border-bottom: 3px solid transparent; white-space: nowrap; }
   header nav button.active { color: #fff; border-bottom-color: #60a5fa; }
   header .logout { background: none; color: #cbd2d9; border-color: #4b5563; padding: 5px 10px; }
+  header .user { display: flex; align-items: center; gap: 8px; color: #cbd2d9; font-size: 14px; }
+  dialog { border: 0; border-radius: 12px; padding: 20px; width: min(360px, 92vw); box-shadow: 0 10px 40px rgba(0,0,0,.25); }
+  dialog::backdrop { background: rgba(0,0,0,.35); }
+  dialog h2 { margin: 0 0 12px; font-size: 18px; }
+  dialog form { display: grid; gap: 10px; }
+  dialog .row { display: flex; gap: 8px; justify-content: flex-end; }
 
   main { max-width: 1200px; margin: 0 auto; padding: 20px; }
   .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 16px; }
@@ -86,6 +92,7 @@
     header { padding: 0 12px; gap: 0 12px; justify-content: space-between; }
     header nav { order: 3; flex-basis: 100%; }
     header nav button { padding: 10px 12px; }
+    header .user #who { display: none; }
     main { padding: 12px; }
     .kpis { grid-template-columns: 1fr 1fr; gap: 8px; }
     .kpi .value { font-size: 20px; }
@@ -99,7 +106,8 @@
   <h1>📦 PackPOS</h1>
   <div class="muted">หน้าสำหรับเจ้าของร้าน ดูยอดขายและสต๊อกทุกสาขา</div>
   <form id="login-form">
-    <input id="login-token" type="password" placeholder="Admin token" autocomplete="current-password" required>
+    <input id="login-user" placeholder="Username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+    <input id="login-pass" type="password" placeholder="Password" autocomplete="current-password" required>
     <button class="primary" type="submit">เข้าสู่ระบบ</button>
     <div class="err" id="login-err"></div>
   </form>
@@ -114,8 +122,24 @@
       <button data-page="sales">บิล</button>
       <button data-page="shops">สาขา</button>
     </nav>
-    <button class="logout" id="logout">ออกจากระบบ</button>
+    <div class="user">
+      <span id="who"></span>
+      <button class="logout" id="pw-open">เปลี่ยนรหัสผ่าน</button>
+      <button class="logout" id="logout">ออกจากระบบ</button>
+    </div>
   </header>
+
+  <dialog id="pw-dialog">
+    <h2>เปลี่ยนรหัสผ่าน</h2>
+    <form id="pw-form">
+      <input id="pw-old" type="password" placeholder="รหัสผ่านเดิม" autocomplete="current-password" required>
+      <input id="pw-new" type="password" placeholder="รหัสผ่านใหม่ (อย่างน้อย 8 ตัว)" autocomplete="new-password" minlength="8" required>
+      <input id="pw-new2" type="password" placeholder="พิมพ์รหัสผ่านใหม่อีกครั้ง" autocomplete="new-password" minlength="8" required>
+      <div class="err" id="pw-err"></div>
+      <div class="row"><button type="button" id="pw-cancel">ยกเลิก</button><button class="primary" type="submit">บันทึก</button></div>
+    </form>
+    <div class="muted" style="margin-top:8px;font-size:13px">เปลี่ยนแล้ว เครื่องอื่นที่ login ค้างไว้จะถูกออกจากระบบ</div>
+  </dialog>
 
   <main>
     <!-- ภาพรวม -->
@@ -209,7 +233,8 @@
 </div>
 
 <script>
-const TOKEN_KEY = 'packpos_admin_token';
+const TOKEN_KEY = 'packpos_admin_session';
+localStorage.removeItem('packpos_admin_token'); // ของเดิมตอนยังเข้าด้วย admin token
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = (n) => Number(n || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -508,15 +533,46 @@ $('nav').addEventListener('click', (e) => { const b = e.target.closest('button[d
 
 function logout() {
   localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(TOKEN_KEY + '_user');
   $('app-view').hidden = true;
   $('login-view').hidden = false;
-  $('login-token').value = '';
+  $('login-pass').value = '';
+  if ($('pw-dialog').open) $('pw-dialog').close();
 }
-$('logout').addEventListener('click', logout);
+$('logout').addEventListener('click', async () => {
+  const token = localStorage.getItem(TOKEN_KEY);
+  logout();
+  // ลบ session ฝั่ง server ด้วย (ถ้าล้มเหลว session ก็หมดอายุเองใน 30 วัน)
+  if (token) fetch('/api/admin/logout', { method: 'POST', headers: { authorization: 'Bearer ' + token } }).catch(() => {});
+});
+
+$('pw-open').addEventListener('click', () => {
+  $('pw-form').reset();
+  $('pw-err').textContent = '';
+  $('pw-dialog').showModal();
+});
+$('pw-cancel').addEventListener('click', () => $('pw-dialog').close());
+$('pw-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('pw-err').textContent = '';
+  if ($('pw-new').value !== $('pw-new2').value) return ($('pw-err').textContent = 'รหัสผ่านใหม่ 2 ช่องไม่ตรงกัน');
+  const res = await fetch('/api/admin/password', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + localStorage.getItem(TOKEN_KEY), 'content-type': 'application/json' },
+    body: JSON.stringify({ old_password: $('pw-old').value, new_password: $('pw-new').value }),
+  }).catch(() => null);
+  if (!res) return ($('pw-err').textContent = 'เชื่อมต่อ server ไม่ได้');
+  if (res.status === 401) return logout();
+  const data = await res.json().catch(() => ({}));
+  if (!data.ok) return ($('pw-err').textContent = data.error || 'เปลี่ยนรหัสผ่านไม่สำเร็จ');
+  $('pw-dialog').close();
+  toast('เปลี่ยนรหัสผ่านแล้ว');
+});
 
 async function start() {
   $('login-view').hidden = true;
   $('app-view').hidden = false;
+  $('who').textContent = '👤 ' + (localStorage.getItem(TOKEN_KEY + '_user') || '');
   const today = bkkDay();
   $('sa-from').value = addDays(today, -6);
   $('sa-to').value = today;
@@ -528,11 +584,23 @@ async function start() {
 $('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   $('login-err').textContent = '';
-  const token = $('login-token').value.trim();
-  const res = await fetch('/api/admin/shops', { headers: { authorization: 'Bearer ' + token } }).catch(() => null);
+  const btn = e.submitter;
+  if (btn) btn.disabled = true;
+  const res = await fetch('/api/admin/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: $('login-user').value.trim(), password: $('login-pass').value }),
+  }).catch(() => null);
+  if (btn) btn.disabled = false;
   if (!res) return ($('login-err').textContent = 'เชื่อมต่อ server ไม่ได้');
-  if (res.status === 401) return ($('login-err').textContent = 'token ไม่ถูกต้อง');
-  localStorage.setItem(TOKEN_KEY, token);
+  const data = await res.json().catch(() => ({}));
+  if (!data.ok) {
+    $('login-pass').value = '';
+    return ($('login-err').textContent = data.error || 'เข้าสู่ระบบไม่สำเร็จ');
+  }
+  localStorage.setItem(TOKEN_KEY, data.token);
+  localStorage.setItem(TOKEN_KEY + '_user', data.username);
+  $('login-pass').value = '';
   start().catch(() => {});
 });
 

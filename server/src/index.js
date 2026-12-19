@@ -5,7 +5,7 @@ import OWNER_PAGE from '../public/index.html';
 //   POST /api/push  ส่งรายการที่เปลี่ยนในเครื่องขึ้นมา
 //   POST /api/pull  ดึงรายการที่เปลี่ยนจากเครื่องอื่น (ตาม cursor = seq ล่าสุดที่เคยได้)
 // สิทธิ์: Authorization: Bearer <token ของร้าน>  → เห็น/เขียนได้เฉพาะข้อมูลร้านตัวเอง
-//         Bearer <ADMIN_TOKEN>                  → สร้างร้าน / ออก token (/api/admin/*)
+//         Bearer <session token จาก /api/admin/login> หรือ <ADMIN_TOKEN> → หน้าเจ้าของ (/api/admin/*)
 
 // ต้องตรงกับ COLUMNS / SYNC_TABLES ฝั่งโปรแกรม (db.js)
 const TABLES = {
@@ -123,8 +123,105 @@ async function pull(req, env, shop) {
 }
 
 // ---------- admin ----------
-function isAdmin(req, env) {
-  return Boolean(env.ADMIN_TOKEN) && bearer(req) === env.ADMIN_TOKEN;
+// เข้าได้ 2 ทาง: session token จากการ login (หน้าเว็บ) หรือ ADMIN_TOKEN (กุญแจสำรอง ใช้เรียก API ตรง)
+const SESSION_DAYS = 30;
+const MAX_FAILED = 5;
+const LOCK_MINUTES = 15;
+const PBKDF2_ITER = 100000; // Workers รองรับสูงสุด 100,000
+
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+const unhex = (s) => new Uint8Array(s.match(/../g).map((h) => parseInt(h, 16)));
+
+async function pbkdf2(password, saltHex, iter) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+  return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unhex(saltHex), iterations: iter }, key, 256));
+}
+
+async function hashPassword(password) {
+  const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+  return `pbkdf2$${PBKDF2_ITER}$${salt}$${await pbkdf2(password, salt, PBKDF2_ITER)}`;
+}
+
+function safeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+
+async function verifyPassword(password, stored) {
+  const [alg, iter, salt, h] = String(stored).split('$');
+  if (alg !== 'pbkdf2' || !salt || !h) return false;
+  return safeEqual(await pbkdf2(password, salt, Number(iter)), h);
+}
+
+const DUMMY_HASH = `pbkdf2$${PBKDF2_ITER}$${'00'.repeat(16)}$${'00'.repeat(32)}`;
+
+async function adminLogin(req, env) {
+  const body = await req.json().catch(() => ({}));
+  const username = String(body.username || '').trim().toLowerCase();
+  const password = String(body.password || '');
+  if (!username || !password) return fail(400, 'กรอก username และ password');
+  const user = await env.DB.prepare('SELECT * FROM admin_users WHERE username = ?').bind(username).first();
+  const now = new Date();
+  if (user?.locked_until && new Date(user.locked_until) > now) {
+    const min = Math.ceil((new Date(user.locked_until) - now) / 60000);
+    return fail(429, `ใส่รหัสผิดหลายครั้ง ลองใหม่ใน ${min} นาที`);
+  }
+  // ถ้าไม่มี user ก็ยังคำนวณ hash เพื่อให้เวลาตอบใกล้เคียงกัน (เดาไม่ได้ว่ามีชื่อนี้ไหม)
+  const ok = await verifyPassword(password, user?.pass_hash || DUMMY_HASH);
+  if (!user || !ok) {
+    if (user) {
+      const failed = user.failed_count + 1;
+      const lock = failed >= MAX_FAILED ? new Date(now.getTime() + LOCK_MINUTES * 60000).toISOString() : null;
+      await env.DB.prepare('UPDATE admin_users SET failed_count = ?, locked_until = ? WHERE username = ?')
+        .bind(lock ? 0 : failed, lock, username).run();
+      if (lock) return fail(429, `ใส่รหัสผิด ${MAX_FAILED} ครั้ง ล็อก ${LOCK_MINUTES} นาที`);
+    }
+    return fail(401, 'username หรือ password ไม่ถูกต้อง');
+  }
+  const token = randomToken();
+  const expires = new Date(now.getTime() + SESSION_DAYS * 86400000).toISOString();
+  await env.DB.batch([
+    env.DB.prepare('UPDATE admin_users SET failed_count = 0, locked_until = NULL WHERE username = ?').bind(username),
+    env.DB.prepare('DELETE FROM admin_sessions WHERE expires_at < ?').bind(now.toISOString()),
+    env.DB.prepare('INSERT INTO admin_sessions (token_hash, username, expires_at, created_at) VALUES (?, ?, ?, ?)')
+      .bind(await sha256(token), username, expires, now.toISOString()),
+  ]);
+  return json({ ok: true, token, username, expires_at: expires });
+}
+
+// คืนชื่อผู้ใช้ ('' = เข้าด้วย ADMIN_TOKEN) หรือ null ถ้าไม่มีสิทธิ์
+async function authAdmin(req, env) {
+  const token = bearer(req);
+  if (!token) return null;
+  if (env.ADMIN_TOKEN && safeEqual(token, env.ADMIN_TOKEN)) return { username: '', session: null };
+  const hash = await sha256(token);
+  const s = await env.DB.prepare('SELECT username, expires_at FROM admin_sessions WHERE token_hash = ?').bind(hash).first();
+  if (!s || new Date(s.expires_at) < new Date()) return null;
+  return { username: s.username, session: hash };
+}
+
+async function adminLogout(env, who) {
+  if (who.session) await env.DB.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').bind(who.session).run();
+  return json({ ok: true });
+}
+
+async function adminChangePassword(req, env, who) {
+  if (!who.username) return fail(400, 'ต้อง login ด้วย username ก่อน');
+  const body = await req.json().catch(() => ({}));
+  const oldPw = String(body.old_password || '');
+  const newPw = String(body.new_password || '');
+  if (newPw.length < 8) return fail(400, 'รหัสผ่านใหม่ต้องยาวอย่างน้อย 8 ตัว');
+  const user = await env.DB.prepare('SELECT pass_hash FROM admin_users WHERE username = ?').bind(who.username).first();
+  if (!user || !(await verifyPassword(oldPw, user.pass_hash))) return fail(400, 'รหัสผ่านเดิมไม่ถูกต้อง');
+  const now = new Date().toISOString();
+  // เปลี่ยนรหัสแล้ว ออกจากระบบทุกเครื่อง ยกเว้นเครื่องที่กำลังใช้
+  await env.DB.batch([
+    env.DB.prepare('UPDATE admin_users SET pass_hash = ?, updated_at = ? WHERE username = ?').bind(await hashPassword(newPw), now, who.username),
+    env.DB.prepare('DELETE FROM admin_sessions WHERE username = ? AND token_hash != ?').bind(who.username, who.session),
+  ]);
+  return json({ ok: true });
 }
 
 function randomToken() {
@@ -240,7 +337,12 @@ async function route(req, env) {
       if (path === '/api/health') return json({ ok: true });
 
       if (path.startsWith('/api/admin/')) {
-        if (!isAdmin(req, env)) return fail(401, 'admin token ไม่ถูกต้อง');
+        if (path === '/api/admin/login' && req.method === 'POST') return adminLogin(req, env);
+        const who = await authAdmin(req, env);
+        if (!who) return fail(401, 'กรุณาเข้าสู่ระบบใหม่');
+        if (path === '/api/admin/me') return json({ ok: true, username: who.username });
+        if (path === '/api/admin/logout' && req.method === 'POST') return adminLogout(env, who);
+        if (path === '/api/admin/password' && req.method === 'POST') return adminChangePassword(req, env, who);
         if (path === '/api/admin/shops' && req.method === 'GET') return adminListShops(env);
         if (path === '/api/admin/shops' && req.method === 'POST') return adminCreateShop(req, env);
         const m = path.match(/^\/api\/admin\/shops\/([A-Za-z0-9]+)\/token$/);

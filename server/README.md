@@ -20,12 +20,22 @@ npx wrangler secret put ADMIN_TOKEN
 npm run deploy
 ```
 
-- `ADMIN_TOKEN` = รหัสผ่านของเจ้าของระบบ ใช้สร้างสาขา ตั้งให้ยาวและเดายาก
+- `ADMIN_TOKEN` = กุญแจสำรองของเจ้าของระบบ ใช้เรียก `/api/admin/*` ตรงๆ (หน้าเว็บใช้ username/password) ตั้งให้ยาวและเดายาก
 - หลัง deploy จะได้ URL เช่น `https://box-stock-sync.<ชื่อบัญชี>.workers.dev`
 
 ## หน้าเว็บเจ้าของ
 
-เปิด URL ของ Worker (เช่น `https://box-stock-sync.<ชื่อบัญชี>.workers.dev/`) แล้วเข้าสู่ระบบด้วย `ADMIN_TOKEN`
+เปิด URL ของ Worker (เช่น `https://box-stock-sync.<ชื่อบัญชี>.workers.dev/`) แล้วเข้าสู่ระบบด้วย username/password
+
+สร้างบัญชี หรือตั้งรหัสผ่านใหม่เมื่อลืม (รันบน Mac ที่ login wrangler ไว้ ระบบจะถามรหัสผ่านแบบไม่แสดงบนจอ):
+
+```bash
+npm run add-admin -- owner
+```
+
+- ถ้ามีชื่อนี้อยู่แล้ว = ตั้งรหัสใหม่ ปลดล็อก และออกจากระบบทุกเครื่อง
+- login อยู่ได้ 30 วัน · ใส่รหัสผิด 5 ครั้ง ล็อกชื่อนั้น 15 นาที
+- เปลี่ยนรหัสผ่านเองได้ที่ปุ่ม "เปลี่ยนรหัสผ่าน" มุมขวาบน
 
 - **ภาพรวม:** ยอดขาย/บิล/เงินสด/โอน/บิลยกเลิก ตามช่วงวันที่, กราฟรายวัน, สินค้าขายดี, ยอดแยกสาขา และเวลาที่แต่ละสาขา sync ล่าสุด
 - **สต๊อก:** ยอดคงเหลือทุกสินค้าแยกตามสาขา ไฮไลต์สินค้าใกล้หมดและติดลบ
@@ -38,6 +48,7 @@ npm run deploy
 
 ```bash
 npx wrangler d1 execute box-stock --remote --file=migrate-001-last-seen.sql
+npx wrangler d1 execute box-stock --remote --file=migrate-002-admin-users.sql
 ```
 
 ## สร้างสาขา (ได้ token ของสาขา)

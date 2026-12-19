@@ -5,7 +5,9 @@
     "dev": "wrangler dev",
     "db:init:local": "wrangler d1 execute box-stock --local --file=schema.sql",
     "db:init": "wrangler d1 execute box-stock --remote --file=schema.sql",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "db:migrate:002": "wrangler d1 execute box-stock --remote --file=migrate-002-admin-users.sql",
+    "add-admin": "node scripts/add-admin.js"
   },
   "devDependencies": {
     "wrangler": "^3.99.0"
