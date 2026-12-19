@@ -1,0 +1,37 @@
+{
+  "name": "box-stock",
+  "version": "1.2.0",
+  "description": "โปรแกรมสต๊อกกล่องพัสดุ",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "postinstall": "electron-builder install-app-deps",
+    "dist:win": "electron-builder --win nsis --x64 && electron-builder install-app-deps"
+  },
+  "build": {
+    "appId": "local.boxstock",
+    "productName": "PackPOS",
+    "files": [
+      "main.js",
+      "preload.js",
+      "db.js",
+      "slip.js",
+      "sync.js",
+      "renderer/**"
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.7.0"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  }
+}

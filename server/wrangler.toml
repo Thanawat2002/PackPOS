@@ -1,0 +1,9 @@
+name = "box-stock-sync"
+main = "src/index.js"
+compatibility_date = "2024-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "box-stock"
+# ใส่ database_id ที่ได้จากคำสั่ง: npx wrangler d1 create box-stock
+database_id = "d6ed0766-d435-4513-82b3-8d7b12f0a76c"

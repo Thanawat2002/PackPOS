@@ -1,0 +1,89 @@
+-- ฐานข้อมูลกลาง (Cloudflare D1)
+-- seq = ลำดับการเปลี่ยนแปลงฝั่ง server ใช้เป็น cursor ตอนเครื่องดึงข้อมูล (pull)
+
+CREATE TABLE IF NOT EXISTS shops (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS counter (k TEXT PRIMARY KEY, v INTEGER NOT NULL);
+INSERT OR IGNORE INTO counter (k, v) VALUES ('seq', 0);
+
+CREATE TABLE IF NOT EXISTS products (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  size TEXT NOT NULL DEFAULT '',
+  unit TEXT NOT NULL DEFAULT 'ใบ',
+  price REAL NOT NULL DEFAULT 0,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  min_qty INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL,
+  seq INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_products_seq ON products(seq);
+
+CREATE TABLE IF NOT EXISTS shop_settings (
+  shop_id TEXT NOT NULL,
+  key TEXT NOT NULL,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  PRIMARY KEY (shop_id, key)
+);
+CREATE INDEX IF NOT EXISTS idx_shop_settings_seq ON shop_settings(shop_id, seq);
+
+CREATE TABLE IF NOT EXISTS sales (
+  id TEXT PRIMARY KEY,
+  shop_id TEXT NOT NULL,
+  receipt_no TEXT NOT NULL,
+  total REAL NOT NULL,
+  paid REAL NOT NULL,
+  change REAL NOT NULL,
+  payment TEXT NOT NULL,
+  status TEXT NOT NULL,
+  void_reason TEXT NOT NULL DEFAULT '',
+  voided_at TEXT,
+  staff TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  seq INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sales_seq ON sales(shop_id, seq);
+CREATE INDEX IF NOT EXISTS idx_sales_created ON sales(shop_id, created_at);
+
+CREATE TABLE IF NOT EXISTS sale_items (
+  id TEXT PRIMARY KEY,
+  shop_id TEXT NOT NULL,
+  sale_id TEXT NOT NULL,
+  product_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  size TEXT NOT NULL DEFAULT '',
+  unit TEXT NOT NULL,
+  price REAL NOT NULL,
+  qty INTEGER NOT NULL,
+  subtotal REAL NOT NULL,
+  created_at TEXT NOT NULL,
+  seq INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sale_items_seq ON sale_items(shop_id, seq);
+
+CREATE TABLE IF NOT EXISTS movements (
+  id TEXT PRIMARY KEY,
+  shop_id TEXT NOT NULL,
+  doc_no TEXT NOT NULL,
+  type TEXT NOT NULL,
+  product_id TEXT NOT NULL,
+  qty INTEGER NOT NULL,
+  balance_after INTEGER NOT NULL,
+  person TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  sale_id TEXT,
+  created_at TEXT NOT NULL,
+  seq INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_movements_seq ON movements(shop_id, seq);
+CREATE INDEX IF NOT EXISTS idx_movements_stock ON movements(shop_id, product_id);

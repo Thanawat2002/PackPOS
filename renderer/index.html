@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'">
+  <title>PackPOS</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <nav>
+    <div class="brand" id="brand">📦 PackPOS</div>
+    <button data-page="sell" class="active">ขาย</button>
+    <button data-page="home">สต๊อกคงเหลือ <span class="nav-badge" id="low-badge" hidden></span></button>
+    <button data-page="move">รับเข้า / เบิก / ปรับยอด</button>
+    <button data-page="products">สินค้า</button>
+    <button data-page="history">ประวัติ</button>
+    <button data-page="settings">ตั้งค่า</button>
+    <div class="sync-status" id="sync-status" title=""></div>
+    <div class="version" id="app-version"></div>
+  </nav>
+
+  <main>
+    <!-- ขาย -->
+    <section id="page-sell" class="page active">
+      <div class="sell">
+        <div class="sell-left">
+          <div class="head">
+            <h1>ขาย</h1>
+            <div class="today" id="sell-today"></div>
+            <input id="sell-search" type="search" placeholder="ค้นหาชื่อ / ขนาด">
+          </div>
+          <div class="cats" id="sell-cats"></div>
+          <div id="sell-grid" class="prod-grid"></div>
+        </div>
+        <aside class="cart card">
+          <div class="cart-head">
+            <h2>ตะกร้า</h2>
+            <div class="combo staff-combo"><input id="sell-staff" placeholder="พนักงาน" autocomplete="off"><div class="combo-list" hidden></div></div>
+          </div>
+          <div id="cart-lines" class="cart-lines"></div>
+          <div class="cart-total"><span>รวม <span id="cart-count">0</span> ชิ้น</span><b id="cart-total">0.00</b></div>
+          <div class="pay-tabs" id="pay-tabs">
+            <button type="button" data-pay="CASH" class="active">เงินสด</button>
+            <button type="button" data-pay="TRANSFER">โอนเงิน</button>
+          </div>
+          <div id="cash-box">
+            <label>รับเงิน
+              <input id="cash-paid" type="number" min="0" step="0.01" inputmode="decimal">
+            </label>
+            <div class="quick" id="cash-quick"></div>
+            <div class="change" id="cash-change"></div>
+          </div>
+          <label class="check"><input id="sell-print" type="checkbox" checked> ปริ้นใบเสร็จ</label>
+          <div class="btns">
+            <button type="button" id="cart-clear">ล้าง</button>
+            <button type="button" id="cart-pay" class="primary big">ชำระเงิน <small>F12</small></button>
+          </div>
+          <div class="hint keys">F12 ชำระเงิน · Esc ล้างตะกร้า · Enter ในช่องรับเงิน = ชำระ</div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- สต๊อกคงเหลือ -->
+    <section id="page-home" class="page">
+      <div class="head">
+        <h1>สต๊อกคงเหลือ</h1>
+        <input id="home-search" type="search" placeholder="ค้นหาชื่อ / ขนาด">
+      </div>
+      <table class="grid">
+        <thead><tr><th>สินค้า</th><th>ขนาด</th><th class="r">ราคา</th><th class="r">คงเหลือ</th><th class="r">แจ้งเตือนเมื่อ ≤</th><th></th></tr></thead>
+        <tbody id="home-body"></tbody>
+      </table>
+    </section>
+
+    <!-- รับเข้า / เบิก / ปรับยอด -->
+    <section id="page-move" class="page">
+      <h1>รับเข้า / เบิก / ปรับยอด</h1>
+      <div class="tabs" id="move-tabs">
+        <button data-type="IN" class="active in">รับเข้า</button>
+        <button data-type="OUT" class="out">เบิกใช้ในร้าน</button>
+        <button data-type="ADJUST" class="adj">ปรับยอด</button>
+      </div>
+      <form id="move-form" class="card form">
+        <label>สินค้า
+          <select id="move-product" required></select>
+        </label>
+        <div class="stock-now" id="move-stock"></div>
+        <label><span id="move-qty-label">จำนวน</span>
+          <input id="move-qty" type="number" min="0" step="1" required>
+        </label>
+        <label><span id="move-person-label">ผู้รับ</span>
+          <div class="combo"><input id="move-person" type="text" placeholder="เลือกหรือพิมพ์" autocomplete="off"><div class="combo-list" hidden></div></div>
+        </label>
+        <label>หมายเหตุ
+          <input id="move-note" type="text">
+        </label>
+        <label class="check"><input id="move-print" type="checkbox"> ปริ้นใบหลังบันทึก</label>
+        <button type="submit" class="primary" id="move-submit">บันทึกรับเข้า</button>
+      </form>
+    </section>
+
+    <!-- สินค้า -->
+    <section id="page-products" class="page">
+      <div class="head">
+        <h1>สินค้า</h1>
+        <label class="check"><input id="prod-show-inactive" type="checkbox"> แสดงที่ปิดใช้งาน</label>
+      </div>
+      <form id="prod-form" class="card form inline">
+        <input type="hidden" id="prod-id">
+        <label>ชื่อ <div class="combo"><input id="prod-name" required placeholder="เลือกหรือพิมพ์" autocomplete="off"><div class="combo-list" hidden></div></div></label>
+        <label>ขนาด <input id="prod-size" placeholder="2B"></label>
+        <label>หน่วย <div class="combo"><input id="prod-unit" value="ใบ" placeholder="เลือกหรือพิมพ์" autocomplete="off"><div class="combo-list" hidden></div></div></label>
+        <label>ราคาขาย (บาท) <input id="prod-price" type="number" min="0" step="0.01" value="0"></label>
+        <label>แจ้งเตือนเมื่อ ≤ <input id="prod-min" type="number" min="0" value="0"></label>
+        <label title="ตัวเลขน้อยขึ้นก่อน ถ้าเท่ากันจะเรียงตามเบอร์ให้อัตโนมัติ">ลำดับ <input id="prod-sort" type="number" step="1" value="0"></label>
+        <div class="btns">
+          <button type="submit" class="primary" id="prod-submit">เพิ่มสินค้า</button>
+          <button type="button" id="prod-cancel" hidden>ยกเลิก</button>
+        </div>
+      </form>
+      <table class="grid">
+        <thead><tr><th>สินค้า</th><th>ขนาด</th><th>หน่วย</th><th class="r">ราคา</th><th class="r">คงเหลือ</th><th class="r">แจ้งเตือน ≤</th><th></th></tr></thead>
+        <tbody id="prod-body"></tbody>
+      </table>
+    </section>
+
+    <!-- ประวัติ -->
+    <section id="page-history" class="page">
+      <h1>ประวัติ</h1>
+      <div class="tabs" id="his-tabs">
+        <button data-tab="sales" class="active">บิลขาย</button>
+        <button data-tab="moves">สต๊อกเข้า-ออก</button>
+      </div>
+      <div class="card filters">
+        <label>ตั้งแต่ <input id="his-from" type="date"></label>
+        <label>ถึง <input id="his-to" type="date"></label>
+        <label class="moves-only">สินค้า <select id="his-product"><option value="">ทั้งหมด</option></select></label>
+        <label class="moves-only">ประเภท
+          <select id="his-type">
+            <option value="">ทั้งหมด</option>
+            <option value="SALE">ขาย</option>
+            <option value="VOID">ยกเลิกบิล</option>
+            <option value="IN">รับเข้า</option>
+            <option value="OUT">เบิกใช้ในร้าน</option>
+            <option value="ADJUST">ปรับยอด</option>
+          </select>
+        </label>
+      </div>
+
+      <div id="his-sales">
+        <div class="summary" id="sales-summary"></div>
+        <table class="grid">
+          <thead><tr><th>เลขที่</th><th>วันเวลา</th><th>รายการ</th><th class="r">ยอด</th><th>ชำระ</th><th>พนักงาน</th><th>สถานะ</th><th></th></tr></thead>
+          <tbody id="sales-body"></tbody>
+        </table>
+      </div>
+
+      <div id="his-moves" hidden>
+        <table class="grid">
+          <thead><tr><th>เลขที่</th><th>วันเวลา</th><th>ประเภท</th><th>สินค้า</th><th class="r">จำนวน</th><th class="r">คงเหลือ</th><th>ผู้รับ/เบิก</th><th>หมายเหตุ</th><th></th></tr></thead>
+          <tbody id="his-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ตั้งค่า -->
+    <section id="page-settings" class="page">
+      <h1>ตั้งค่า</h1>
+      <form id="set-form" class="card form">
+        <label>ชื่อร้าน (หัวใบเสร็จ) <input id="set-shop"></label>
+        <label>ที่อยู่ <input id="set-address"></label>
+        <label>เบอร์โทร <input id="set-phone"></label>
+        <label>ข้อความท้ายใบเสร็จ <input id="set-footer"></label>
+        <label>เครื่องพิมพ์
+          <select id="set-printer"></select>
+        </label>
+        <p class="hint">ถ้าไม่เลือกเครื่องพิมพ์ จะเปิดหน้าต่างเลือกเครื่องพิมพ์ทุกครั้ง · บน Windows ให้ตั้ง paper size ของ driver Z58B เป็น 58mm</p>
+        <div class="btns">
+          <button type="submit" class="primary">บันทึก</button>
+          <button type="button" id="set-test">ทดสอบปริ้น</button>
+        </div>
+      </form>
+      <div class="card form">
+        <h2>ฐานข้อมูลกลาง (sync หลายสาขา)</h2>
+        <p class="hint">ข้อมูลเก็บในเครื่องเสมอ เน็ตหลุดก็ขายต่อได้ เมื่อมีเน็ตจะ sync ขึ้น server เอง · ขอ URL และ token ของสาขาจากเจ้าของระบบ</p>
+        <div id="sync-shop" class="sync-shop" hidden></div>
+        <form id="sync-form" class="form">
+          <label>Server URL <input id="sync-url" placeholder="https://box-stock-sync.xxx.workers.dev" autocomplete="off"></label>
+          <label>Token ของสาขา <input id="sync-token" type="password" autocomplete="off"></label>
+          <label>เลขเครื่อง <input id="sync-device" type="number" min="1" max="99" value="1">
+            <span class="hint">เครื่องในสาขาเดียวกันต้องใช้เลขไม่ซ้ำกัน (ใช้นำหน้าเลขบิล เช่น SM1-R-000001)</span></label>
+          <div class="btns">
+            <button type="submit" class="primary" id="sync-connect">เชื่อมต่อ</button>
+            <button type="button" id="sync-now">Sync ตอนนี้</button>
+          </div>
+        </form>
+        <div id="sync-detail" class="hint"></div>
+      </div>
+      <div class="card form">
+        <h2>พนักงาน</h2>
+        <p class="hint">รายชื่อนี้จะขึ้นให้เลือกในช่องผู้รับ / ผู้เบิก และช่องพนักงานในหน้าขาย · ลบชื่อออกแล้ว ประวัติเดิมยังแสดงชื่อเหมือนเดิม</p>
+        <form id="staff-form" class="staff-add">
+          <input id="staff-name" placeholder="ชื่อพนักงาน" autocomplete="off">
+          <button type="submit" class="primary">เพิ่ม</button>
+        </form>
+        <div id="staff-list" class="chips"></div>
+      </div>
+      <div class="card form">
+        <h2>สำรองข้อมูล</h2>
+        <div class="btns">
+          <button type="button" id="set-backup">Backup ข้อมูล</button>
+          <button type="button" id="set-restore" class="danger">กู้คืนจาก Backup</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="void-dialog">
+    <form method="dialog" class="form">
+      <h2>ยกเลิกบิล <span id="void-no"></span></h2>
+      <p class="hint">สินค้าในบิลจะถูกคืนเข้าสต๊อก และบิลจะแสดงสถานะ "ยกเลิก" ในประวัติ</p>
+      <label>เหตุผล <input id="void-reason" placeholder="เช่น คิดเงินผิด"></label>
+      <div class="btns">
+        <button value="cancel" formnovalidate>ไม่ยกเลิก</button>
+        <button value="ok" class="danger">ยืนยันยกเลิกบิล</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="done-dialog" class="done">
+    <form method="dialog">
+      <div class="done-no" id="done-no"></div>
+      <div class="done-label" id="done-label">เงินทอน</div>
+      <div class="done-amount" id="done-amount"></div>
+      <div class="done-detail" id="done-detail"></div>
+      <div class="done-warn" id="done-warn" hidden></div>
+      <button class="primary big" autofocus>บิลถัดไป (Enter)</button>
+    </form>
+  </dialog>
+
+  <div id="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>

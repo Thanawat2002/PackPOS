@@ -1,0 +1,835 @@
+const $ = (id) => document.getElementById(id);
+const esc = (s) =>
+  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = (n) => Number(n || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const r2 = (n) => Math.round(Number(n) * 100) / 100;
+const today = () => new Date().toLocaleDateString('sv-SE'); // YYYY-MM-DD
+const TYPE_TH = { IN: 'รับเข้า', OUT: 'เบิกใช้ในร้าน', ADJUST: 'ปรับยอด', SALE: 'ขาย', VOID: 'ยกเลิกบิล' };
+const PAY_TH = { CASH: 'เงินสด', TRANSFER: 'โอนเงิน' };
+
+let products = [];
+let staff = []; // รายชื่อพนักงาน
+
+// ---------- helpers ----------
+let toastTimer;
+function toast(msg, isError = false) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = 'show' + (isError ? ' error' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.className = ''), isError ? 4000 : 2500);
+}
+
+async function call(fn, ...args) {
+  const res = await window.api[fn](...args);
+  if (!res.ok) {
+    toast(res.error, true);
+    throw new Error(res.error);
+  }
+  return res.data;
+}
+
+const label = (p) => [p.name, p.size && `เบอร์ ${p.size}`].filter(Boolean).join(' ');
+const isLow = (p) => p.min_qty > 0 && p.stock_qty <= p.min_qty;
+const findProduct = (id) => products.find((p) => p.id === String(id));
+const printFailMsg = (r) => (r && !r.ok ? ` แต่ปริ้นไม่สำเร็จ: ${r.error || ''}` : '');
+
+// ลำดับเบอร์กล่องมาตรฐาน (เบอร์ที่ไม่อยู่ในรายการจะต่อท้าย เรียงแบบตัวเลข)
+const SIZE_ORDER = ['00', '0', '0+4', 'AA', 'A', '2A', 'B', '2B', 'C', 'C+8', 'CD', 'D', 'D+11', 'E', 'F', 'G', 'H', 'I'];
+const sizeRank = (s) => {
+  const i = SIZE_ORDER.indexOf(String(s).toUpperCase().replace(/\s/g, ''));
+  return i === -1 ? SIZE_ORDER.length : i;
+};
+const byProduct = (a, b) =>
+  a.sort_order - b.sort_order ||
+  a.name.localeCompare(b.name, 'th') ||
+  sizeRank(a.size) - sizeRank(b.size) ||
+  a.size.localeCompare(b.size, 'th', { numeric: true });
+
+async function loadProducts() {
+  products = (await call('listProducts', true)).sort(byProduct);
+  const low = products.filter((p) => p.active && isLow(p)).length;
+  $('low-badge').hidden = !low;
+  $('low-badge').textContent = low;
+}
+
+// ---------- navigation ----------
+const pages = {
+  sell: renderSell, home: renderHome, move: renderMove,
+  products: renderProducts, history: renderHistory, settings: renderSettings,
+};
+
+async function loadStaff() {
+  staff = await call('listStaff');
+}
+
+let currentPage = 'sell';
+
+async function go(page) {
+  currentPage = page;
+  document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('active', b.dataset.page === page));
+  document.querySelectorAll('.page').forEach((s) => s.classList.toggle('active', s.id === `page-${page}`));
+  await Promise.all([loadProducts(), loadStaff()]);
+  await pages[page]();
+}
+document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click', () => go(b.dataset.page)));
+
+async function refreshBrand() {
+  const s = await call('getSettings');
+  $('brand').textContent = `📦 ${s.shop_name || 'PackPOS'}`;
+}
+
+// ---------- ขาย ----------
+let cart = []; // [{ product_id, qty }]
+let payment = 'CASH';
+let sellCat = ''; // '' = ทั้งหมด
+
+const cartTotal = () => r2(cart.reduce((s, l) => s + (findProduct(l.product_id)?.price || 0) * l.qty, 0));
+const cartCount = () => cart.reduce((s, l) => s + l.qty, 0);
+
+async function renderToday() {
+  const d = today();
+  const sum = await call('salesSummary', { from: d, to: d });
+  $('sell-today').innerHTML = `วันนี้ <b>${sum.bills || 0}</b> บิล · <b>${money(sum.total)}</b> บาท`;
+}
+
+function renderSell() {
+  const active = products.filter((p) => p.active);
+  const cats = [...new Set(active.map((p) => p.name))];
+  if (sellCat && !cats.includes(sellCat)) sellCat = '';
+  $('sell-cats').innerHTML =
+    cats.length > 1
+      ? [['', 'ทั้งหมด'], ...cats.map((c) => [c, c])]
+          .map(([v, t]) => `<button type="button" data-cat="${esc(v)}" class="${v === sellCat ? 'active' : ''}">${esc(t)}</button>`)
+          .join('')
+      : '';
+
+  const q = $('sell-search').value.trim().toLowerCase();
+  const rows = active
+    .filter((p) => !sellCat || p.name === sellCat)
+    .filter((p) => !q || `${p.name} ${p.size}`.toLowerCase().includes(q));
+  $('sell-grid').innerHTML = rows.length
+    ? rows
+        .map((p) => {
+          const inCart = cart.find((l) => l.product_id === p.id)?.qty || 0;
+          const left = p.stock_qty - inCart;
+          return `<button class="prod-btn ${isLow(p) ? 'low' : ''} ${inCart ? 'picked' : ''}" data-add="${p.id}" ${left <= 0 ? 'disabled' : ''}>
+            ${inCart ? `<span class="badge">${inCart}</span>` : ''}
+            <span class="sz">${esc(p.size || p.name)}</span>
+            <span class="n">${p.size ? esc(p.name) : '&nbsp;'}</span>
+            <span class="foot"><span class="p">฿${money(p.price)}</span><span class="s">เหลือ ${left}</span></span>
+          </button>`;
+        })
+        .join('')
+    : `<div class="empty">${products.length ? 'ไม่พบสินค้า' : 'ยังไม่มีสินค้า ไปเพิ่มที่เมนู "สินค้า"'}</div>`;
+  renderCart();
+  renderToday();
+}
+
+function renderCart() {
+  cart = cart.filter((l) => findProduct(l.product_id)?.active); // ตัดสินค้าที่ถูกปิดใช้งาน
+  $('cart-lines').innerHTML = cart.length
+    ? cart
+        .map((l) => {
+          const p = findProduct(l.product_id);
+          return `<div class="cart-line">
+            <div class="name">${esc(label(p))}</div>
+            <div class="sub">${money(p.price * l.qty)}</div>
+            <div class="qty">
+              <button type="button" data-dec="${p.id}">−</button>
+              <input type="number" min="1" step="1" value="${l.qty}" data-qty="${p.id}">
+              <button type="button" data-inc="${p.id}">+</button>
+              <span>× ${money(p.price)}</span>
+            </div>
+            <button type="button" class="rm" data-rm="${p.id}">ลบ</button>
+          </div>`;
+        })
+        .join('')
+    : '<div class="cart-empty">กดสินค้าทางซ้ายเพื่อเพิ่มลงตะกร้า</div>';
+  $('cart-count').textContent = cartCount();
+  $('cart-total').textContent = money(cartTotal());
+  renderQuickCash();
+  renderPayment();
+}
+
+/** ปุ่มเงินลัด: พอดี + ยอดปัดขึ้นตามธนบัตร (10/20/50/100/500/1000) */
+function renderQuickCash() {
+  const total = cartTotal();
+  if (!cart.length) {
+    $('cash-quick').innerHTML = '';
+    return;
+  }
+  const ups = [...new Set([10, 20, 50, 100, 500, 1000].map((d) => Math.ceil(total / d) * d))]
+    .filter((v) => v > total)
+    .sort((a, b) => a - b)
+    .slice(0, 5);
+  $('cash-quick').innerHTML =
+    `<button type="button" data-cash="${total}">พอดี</button>` +
+    ups.map((v) => `<button type="button" data-cash="${v}">${v.toLocaleString('th-TH')}</button>`).join('');
+}
+
+function renderPayment() {
+  document.querySelectorAll('#pay-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.pay === payment));
+  $('cash-box').hidden = payment !== 'CASH';
+  const total = cartTotal();
+  const box = $('cash-change');
+  let canPay = cart.length > 0;
+  if (payment === 'CASH') {
+    const raw = $('cash-paid').value;
+    const paid = r2(raw || 0);
+    if (raw === '' || !cart.length) box.innerHTML = '';
+    else if (paid < total) {
+      box.className = 'change short';
+      box.innerHTML = `ขาดอีก <b>${money(total - paid)}</b>`;
+    } else {
+      box.className = 'change';
+      box.innerHTML = `เงินทอน <b>${money(paid - total)}</b>`;
+    }
+    canPay = canPay && raw !== '' && paid >= total;
+  }
+  $('cart-pay').disabled = !canPay;
+}
+
+function setQty(pid, qty) {
+  const p = findProduct(pid);
+  const line = cart.find((l) => l.product_id === p.id);
+  qty = Math.floor(Number(qty) || 0);
+  if (qty > p.stock_qty) {
+    toast(`${label(p)} คงเหลือแค่ ${p.stock_qty} ${p.unit}`, true);
+    qty = p.stock_qty;
+  }
+  if (qty <= 0) cart = cart.filter((l) => l.product_id !== p.id);
+  else if (line) line.qty = qty;
+  else cart.push({ product_id: p.id, qty });
+  renderSell();
+}
+
+function clearCart(ask = true) {
+  if (ask && cart.length && !confirm('ล้างสินค้าในตะกร้าทั้งหมด?')) return;
+  cart = [];
+  payment = 'CASH';
+  $('cash-paid').value = '';
+  renderSell();
+}
+
+$('sell-search').addEventListener('input', renderSell);
+$('sell-cats').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-cat]');
+  if (!b) return;
+  sellCat = b.dataset.cat;
+  renderSell();
+});
+$('sell-grid').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-add]');
+  if (!b) return;
+  const pid = b.dataset.add;
+  setQty(pid, (cart.find((l) => l.product_id === pid)?.qty || 0) + 1);
+});
+$('cart-lines').addEventListener('click', (e) => {
+  const t = e.target.closest('button');
+  if (!t) return;
+  const cur = (pid) => cart.find((l) => l.product_id === String(pid))?.qty || 0;
+  if (t.dataset.inc) setQty(t.dataset.inc, cur(t.dataset.inc) + 1);
+  if (t.dataset.dec) setQty(t.dataset.dec, cur(t.dataset.dec) - 1);
+  if (t.dataset.rm) setQty(t.dataset.rm, 0);
+});
+$('cart-lines').addEventListener('change', (e) => {
+  if (e.target.dataset.qty) setQty(e.target.dataset.qty, e.target.value);
+});
+$('pay-tabs').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-pay]');
+  if (!b) return;
+  payment = b.dataset.pay;
+  renderPayment();
+  if (payment === 'CASH') $('cash-paid').focus();
+});
+$('cash-quick').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-cash]');
+  if (!b) return;
+  $('cash-paid').value = b.dataset.cash;
+  renderPayment();
+});
+$('cash-paid').addEventListener('input', renderPayment);
+$('cash-paid').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !$('cart-pay').disabled) $('cart-pay').click();
+});
+$('cart-clear').addEventListener('click', () => clearCart());
+
+// คีย์ลัดหน้าขาย
+document.addEventListener('keydown', (e) => {
+  if (!$('page-sell').classList.contains('active') || document.querySelector('dialog[open]')) return;
+  if (e.key === 'F12') {
+    e.preventDefault();
+    if (!$('cart-pay').disabled) $('cart-pay').click();
+    else if (cart.length && payment === 'CASH') $('cash-paid').focus();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    clearCart();
+  }
+});
+
+function showDone(sale, print) {
+  $('done-no').textContent = `บิล ${sale.receipt_no}`;
+  if (sale.payment === 'CASH') {
+    $('done-label').textContent = 'เงินทอน';
+    $('done-amount').textContent = money(sale.change);
+    $('done-detail').textContent = `ยอด ${money(sale.total)} · รับเงินสด ${money(sale.paid)}`;
+  } else {
+    $('done-label').textContent = 'ยอดโอน';
+    $('done-amount').textContent = money(sale.total);
+    $('done-detail').textContent = 'ชำระโดยโอนเงิน · ไม่มีเงินทอน';
+  }
+  $('done-warn').hidden = !(print && !print.ok);
+  $('done-warn').textContent = `ปริ้นใบเสร็จไม่สำเร็จ: ${print?.error || ''} (ปริ้นซ้ำได้ที่หน้าประวัติ)`;
+  $('done-dialog').showModal();
+}
+$('done-dialog').addEventListener('close', () => $('sell-search').focus());
+
+$('cart-pay').addEventListener('click', async () => {
+  const btn = $('cart-pay');
+  btn.disabled = true;
+  try {
+    const { sale, print } = await call(
+      'createSale',
+      { items: cart, payment, paid: $('cash-paid').value, staff: $('sell-staff').value },
+      $('sell-print').checked
+    );
+    rememberSellStaff();
+    clearCart(false);
+    await loadProducts();
+    renderSell();
+    showDone(sale, print);
+  } catch {
+    renderPayment();
+  }
+});
+
+// ---------- สต๊อกคงเหลือ ----------
+function renderHome() {
+  const q = $('home-search').value.trim().toLowerCase();
+  const rows = products.filter((p) => p.active).filter((p) => !q || `${p.name} ${p.size}`.toLowerCase().includes(q));
+  $('home-body').innerHTML = rows.length
+    ? rows
+        .map(
+          (p) => `<tr class="${isLow(p) ? 'low' : ''}">
+            <td>${esc(p.name)}</td><td>${esc(p.size)}</td>
+            <td class="r">${money(p.price)}</td>
+            <td class="r qty">${p.stock_qty} ${esc(p.unit)}</td>
+            <td class="r">${p.min_qty}</td>
+            <td class="actions">
+              <button class="small" data-act="IN" data-id="${p.id}">+ รับเข้า</button>
+            </td></tr>`
+        )
+        .join('')
+    : `<tr><td colspan="6" class="empty">${products.length ? 'ไม่พบสินค้า' : 'ยังไม่มีสินค้า ไปเพิ่มที่เมนู "สินค้า"'}</td></tr>`;
+}
+$('home-search').addEventListener('input', renderHome);
+$('home-body').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-act]');
+  if (!b) return;
+  moveType = b.dataset.act;
+  moveProductId = b.dataset.id;
+  await go('move');
+});
+
+// ---------- รับเข้า / เบิก / ปรับยอด ----------
+let moveType = 'IN';
+let moveProductId = null;
+
+function renderMove() {
+  const active = products.filter((p) => p.active);
+  const sel = $('move-product');
+  const keep = moveProductId ?? sel.value;
+  sel.innerHTML = active.length
+    ? active.map((p) => `<option value="${p.id}">${esc(label(p))}</option>`).join('')
+    : '<option value="">— ยังไม่มีสินค้า —</option>';
+  if (active.some((p) => p.id === keep)) sel.value = keep;
+  moveProductId = null;
+  setMoveType(moveType);
+  $('move-qty').focus();
+}
+
+function setMoveType(type) {
+  moveType = type;
+  document.querySelectorAll('#move-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.type === type));
+  $('move-qty-label').textContent = type === 'ADJUST' ? 'ยอดที่นับได้จริง' : 'จำนวน';
+  $('move-person-label').textContent = type === 'IN' ? 'ผู้รับ' : type === 'OUT' ? 'ผู้เบิก' : 'ผู้นับ';
+  $('move-submit').textContent = `บันทึก${TYPE_TH[type]}`;
+  updateMoveStock();
+}
+
+function updateMoveStock() {
+  const p = findProduct($('move-product').value);
+  $('move-stock').innerHTML = p ? `คงเหลือตอนนี้ <b>${p.stock_qty}</b> ${esc(p.unit)}` : '';
+}
+
+$('move-tabs').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-type]');
+  if (b) setMoveType(b.dataset.type);
+});
+$('move-product').addEventListener('change', updateMoveStock);
+
+$('move-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const productId = $('move-product').value;
+  if (!productId) return toast('กรุณาเพิ่มสินค้าก่อน', true);
+  const btn = $('move-submit');
+  btn.disabled = true;
+  try {
+    const { movement, print } = await call(
+      'addMovement',
+      { type: moveType, product_id: productId, qty: $('move-qty').value, person: $('move-person').value, note: $('move-note').value },
+      $('move-print').checked
+    );
+    if (print && !print.ok) toast(`บันทึก ${movement.doc_no} แล้ว${printFailMsg(print)}`, true);
+    else toast(`บันทึก ${movement.doc_no} แล้ว · คงเหลือ ${movement.balance_after} ${movement.unit}`);
+    rememberMovePerson();
+    $('move-qty').value = '';
+    $('move-note').value = '';
+    await loadProducts();
+    updateMoveStock();
+    $('move-qty').focus();
+  } catch {
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// ---------- สินค้า ----------
+const NAME_PRESETS = ['กล่องไปรษณีย์', 'ถุงไปรษณีย์', 'ถุงกันกระแทก', 'บับเบิ้ล', 'เทปกาว'];
+const UNIT_PRESETS = ['ใบ', 'ชิ้น', 'มัด', 'แพ็ค', 'ม้วน', 'อัน'];
+
+// ตัวเลือก = ค่าตั้งต้น + ค่าที่เคยใช้กับสินค้าในระบบ (ไม่ซ้ำ)
+const optionsOf = (presets, field) => [...new Set([...presets, ...products.map((p) => p[field]).filter(Boolean)])];
+
+/**
+ * ช่องที่เลือกจากรายการหรือพิมพ์เองได้
+ * คลิก/โฟกัส → แสดงทุกตัวเลือกเสมอ, พิมพ์ → กรองตามที่พิมพ์
+ */
+function combo(input, getOptions) {
+  const list = input.nextElementSibling;
+  let hi = -1;
+  const items = () => [...list.querySelectorAll('.combo-opt')];
+  const highlight = (i) => {
+    const els = items();
+    hi = Math.max(-1, Math.min(i, els.length - 1));
+    els.forEach((el, k) => el.classList.toggle('hi', k === hi));
+    els[hi]?.scrollIntoView({ block: 'nearest' });
+  };
+  const render = (filter) => {
+    const q = filter ? input.value.trim().toLowerCase() : '';
+    const opts = getOptions().filter((o) => !q || o.toLowerCase().includes(q));
+    list.innerHTML = opts
+      .map((o) => `<div class="combo-opt ${o === input.value ? 'sel' : ''}" data-v="${esc(o)}">${esc(o)}</div>`)
+      .join('');
+    list.hidden = !opts.length;
+    hi = -1;
+  };
+  const close = () => (list.hidden = true);
+  const pick = (v) => {
+    input.value = v;
+    close();
+  };
+
+  input.addEventListener('focus', () => render(false));
+  input.addEventListener('mousedown', () => {
+    if (document.activeElement === input) list.hidden ? render(false) : close();
+  });
+  input.addEventListener('input', () => render(true));
+  input.addEventListener('blur', close);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (list.hidden) render(false);
+      highlight(hi + 1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      highlight(hi - 1);
+    } else if (e.key === 'Enter' && !list.hidden && hi >= 0) {
+      e.preventDefault(); // เลือกตัวเลือก ไม่ submit ฟอร์ม
+      pick(items()[hi].dataset.v);
+    } else if (e.key === 'Escape' && !list.hidden) {
+      e.stopPropagation(); // ไม่ให้ไปล้างตะกร้าในหน้าขาย
+      close();
+    }
+  });
+  // mousedown + preventDefault → input ไม่ blur ก่อนเลือก
+  list.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    const o = e.target.closest('[data-v]');
+    if (o) pick(o.dataset.v);
+  });
+}
+combo($('prod-name'), () => optionsOf(NAME_PRESETS, 'name'));
+combo($('prod-unit'), () => optionsOf(UNIT_PRESETS, 'unit'));
+combo($('move-person'), () => staff);
+combo($('sell-staff'), () => staff);
+
+// จำชื่อพนักงานล่าสุดไว้ (แม้ปิดโปรแกรม)
+const remember = (id, key) => {
+  $(id).value = localStorage.getItem(key) || '';
+  $(id).addEventListener('change', () => localStorage.setItem(key, $(id).value.trim()));
+  return () => localStorage.setItem(key, $(id).value.trim());
+};
+const rememberSellStaff = remember('sell-staff', 'sell_staff');
+const rememberMovePerson = remember('move-person', 'move_person');
+
+function renderProducts() {
+  const showInactive = $('prod-show-inactive').checked;
+  const rows = products.filter((p) => showInactive || p.active);
+  $('prod-body').innerHTML = rows.length
+    ? rows
+        .map(
+          (p) => `<tr class="${p.active ? '' : 'inactive'}">
+            <td>${esc(p.name)}</td><td>${esc(p.size)}</td><td>${esc(p.unit)}</td>
+            <td class="r">${money(p.price)}</td>
+            <td class="r">${p.stock_qty}</td><td class="r">${p.min_qty}</td>
+            <td class="actions">
+              <button class="small" data-edit="${p.id}">แก้ไข</button>
+              <button class="small" data-toggle="${p.id}">${p.active ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}</button>
+            </td></tr>`
+        )
+        .join('')
+    : '<tr><td colspan="7" class="empty">ยังไม่มีสินค้า</td></tr>';
+}
+
+function resetProductForm() {
+  $('prod-form').reset();
+  $('prod-id').value = '';
+  $('prod-unit').value = 'ใบ';
+  $('prod-price').value = '0';
+  $('prod-min').value = '0';
+  $('prod-sort').value = '0';
+  $('prod-submit').textContent = 'เพิ่มสินค้า';
+  $('prod-cancel').hidden = true;
+}
+
+$('prod-show-inactive').addEventListener('change', renderProducts);
+$('prod-cancel').addEventListener('click', resetProductForm);
+
+$('prod-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const id = $('prod-id').value;
+    await call('saveProduct', {
+      id: id || undefined,
+      name: $('prod-name').value,
+      size: $('prod-size').value,
+      unit: $('prod-unit').value,
+      price: $('prod-price').value,
+      min_qty: $('prod-min').value,
+      sort_order: $('prod-sort').value,
+    });
+    toast(id ? 'แก้ไขสินค้าแล้ว' : 'เพิ่มสินค้าแล้ว');
+    resetProductForm();
+    await loadProducts();
+    renderProducts();
+    $('prod-name').focus();
+  } catch {}
+});
+
+$('prod-body').addEventListener('click', async (e) => {
+  const edit = e.target.closest('[data-edit]');
+  const toggle = e.target.closest('[data-toggle]');
+  if (edit) {
+    const p = findProduct(edit.dataset.edit);
+    $('prod-id').value = p.id;
+    $('prod-name').value = p.name;
+    $('prod-size').value = p.size;
+    $('prod-unit').value = p.unit;
+    $('prod-price').value = p.price;
+    $('prod-min').value = p.min_qty;
+    $('prod-sort').value = p.sort_order;
+    $('prod-submit').textContent = 'บันทึกการแก้ไข';
+    $('prod-cancel').hidden = false;
+    $('prod-name').focus();
+  } else if (toggle) {
+    const p = findProduct(toggle.dataset.toggle);
+    await call('setProductActive', p.id, !p.active);
+    await loadProducts();
+    renderProducts();
+  }
+});
+
+// ---------- ประวัติ ----------
+let hisTab = 'sales';
+$('his-from').value = today();
+$('his-to').value = today();
+
+async function renderHistory() {
+  document.querySelectorAll('#his-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === hisTab));
+  document.querySelectorAll('.moves-only').forEach((el) => (el.hidden = hisTab !== 'moves'));
+  $('his-sales').hidden = hisTab !== 'sales';
+  $('his-moves').hidden = hisTab !== 'moves';
+  const range = { from: $('his-from').value, to: $('his-to').value };
+  return hisTab === 'sales' ? renderSalesHistory(range) : renderMovesHistory(range);
+}
+
+async function renderSalesHistory(range) {
+  const [rows, sum] = await Promise.all([call('listSales', range), call('salesSummary', range)]);
+  $('sales-summary').innerHTML = `
+    <div><span>จำนวนบิล</span><b>${sum.bills || 0}</b></div>
+    <div><span>ยอดขายรวม</span><b>${money(sum.total)}</b></div>
+    <div><span>เงินสด</span><b>${money(sum.cash)}</b></div>
+    <div><span>โอนเงิน</span><b>${money(sum.transfer)}</b></div>
+    <div><span>บิลยกเลิก</span><b>${sum.voided || 0}</b></div>`;
+  $('sales-body').innerHTML = rows.length
+    ? rows
+        .map(
+          (s) => `<tr class="${s.status === 'VOID' ? 'void' : ''}">
+            <td>${esc(s.receipt_no)}</td><td>${esc(s.created_at.slice(0, 16))}</td>
+            <td>${esc(s.items_text)}</td>
+            <td class="r">${money(s.total)}</td>
+            <td>${PAY_TH[s.payment]}</td>
+            <td>${esc(s.staff)}</td>
+            <td class="status"><span class="tag st-${s.status}">${s.status === 'VOID' ? 'ยกเลิก' : 'ชำระแล้ว'}</span></td>
+            <td class="actions">
+              <button class="small" data-preview="${s.id}">ดูใบ</button>
+              <button class="small" data-print="${s.id}">ปริ้นซ้ำ</button>
+              ${s.status === 'PAID' ? `<button class="small danger" data-void="${s.id}" data-no="${esc(s.receipt_no)}">ยกเลิก</button>` : ''}
+            </td></tr>`
+        )
+        .join('')
+    : '<tr><td colspan="8" class="empty">ไม่มีบิล</td></tr>';
+}
+
+async function renderMovesHistory(range) {
+  const sel = $('his-product');
+  const keep = sel.value;
+  sel.innerHTML = '<option value="">ทั้งหมด</option>' + products.map((p) => `<option value="${p.id}">${esc(label(p))}</option>`).join('');
+  sel.value = keep;
+  const rows = await call('listMovements', {
+    ...range,
+    product_id: sel.value || undefined,
+    type: $('his-type').value,
+  });
+  $('his-body').innerHTML = rows.length
+    ? rows
+        .map((m) => {
+          // รายการจากบิลขาย → เปิดใบเสร็จของบิลนั้น
+          const attr = m.sale_id ? `data-sale="${m.sale_id}"` : `data-mv="${m.id}"`;
+          return `<tr>
+            <td>${esc(m.doc_no)}</td><td>${esc(m.created_at.slice(0, 16))}</td>
+            <td><span class="tag ${m.type}">${TYPE_TH[m.type]}</span></td>
+            <td>${esc(label(m))}</td>
+            <td class="r ${m.qty > 0 ? 'plus' : 'minus'}">${m.qty > 0 ? '+' : ''}${m.qty}</td>
+            <td class="r">${m.balance_after}</td>
+            <td>${esc(m.person)}</td><td>${esc(m.note)}</td>
+            <td class="actions">
+              <button class="small" ${attr} data-mode="preview">ดูใบ</button>
+              <button class="small" ${attr} data-mode="print">ปริ้นซ้ำ</button>
+            </td></tr>`;
+        })
+        .join('')
+    : '<tr><td colspan="9" class="empty">ไม่มีรายการ</td></tr>';
+}
+
+$('his-tabs').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-tab]');
+  if (!b) return;
+  hisTab = b.dataset.tab;
+  renderHistory();
+});
+['his-from', 'his-to', 'his-product', 'his-type'].forEach((id) => $(id).addEventListener('change', renderHistory));
+
+async function printDoc(kind, id, preview) {
+  const r = await call(kind === 'sale' ? 'printSale' : 'printMovement', id, preview);
+  if (!preview) r.ok ? toast('ส่งปริ้นแล้ว') : toast(`ปริ้นไม่สำเร็จ: ${r.error || ''}`, true);
+}
+
+$('sales-body').addEventListener('click', async (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  try {
+    if (b.dataset.preview) await printDoc('sale', b.dataset.preview, true);
+    if (b.dataset.print) await printDoc('sale', b.dataset.print, false);
+    if (b.dataset.void) openVoid(b.dataset.void, b.dataset.no);
+  } catch {}
+});
+$('his-body').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-mode]');
+  if (!b) return;
+  try {
+    const preview = b.dataset.mode === 'preview';
+    if (b.dataset.sale) await printDoc('sale', b.dataset.sale, preview);
+    else await printDoc('mv', b.dataset.mv, preview);
+  } catch {}
+});
+
+let voidId = null;
+function openVoid(id, no) {
+  voidId = id;
+  $('void-no').textContent = no;
+  $('void-reason').value = '';
+  $('void-dialog').showModal();
+  $('void-reason').focus();
+}
+$('void-dialog').addEventListener('close', async () => {
+  if ($('void-dialog').returnValue !== 'ok' || !voidId) return;
+  try {
+    const sale = await call('voidSale', voidId, $('void-reason').value);
+    toast(`ยกเลิกบิล ${sale.receipt_no} แล้ว คืนสต๊อกเรียบร้อย`);
+    await loadProducts();
+    renderHistory();
+  } catch {}
+  voidId = null;
+});
+
+// ---------- ตั้งค่า ----------
+function renderStaff() {
+  $('staff-list').innerHTML = staff.length
+    ? staff.map((n, i) => `<span class="chip">${esc(n)}<button type="button" data-del="${i}" title="ลบ">×</button></span>`).join('')
+    : '<span class="hint">ยังไม่มีพนักงาน</span>';
+}
+
+$('staff-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = $('staff-name').value.trim();
+  if (!name) return;
+  if (staff.includes(name)) return toast('มีชื่อนี้แล้ว', true);
+  try {
+    staff = await call('saveStaff', [...staff, name]);
+    $('staff-name').value = '';
+    renderStaff();
+    $('staff-name').focus();
+  } catch {}
+});
+$('staff-list').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-del]');
+  if (!b) return;
+  const name = staff[Number(b.dataset.del)];
+  if (!confirm(`ลบ "${name}" ออกจากรายชื่อพนักงาน?`)) return;
+  try {
+    staff = await call('saveStaff', staff.filter((n) => n !== name));
+    renderStaff();
+  } catch {}
+});
+
+async function renderSettings() {
+  renderStaff();
+  renderSyncSettings();
+  const [s, printers] = await Promise.all([call('getSettings'), call('listPrinters')]);
+  $('set-shop').value = s.shop_name;
+  $('set-address').value = s.address;
+  $('set-phone').value = s.phone;
+  $('set-footer').value = s.footer;
+  const names = printers.includes(s.printer) || !s.printer ? printers : [s.printer, ...printers];
+  $('set-printer').innerHTML = '<option value="">— ถามทุกครั้ง —</option>' + names.map((n) => `<option>${esc(n)}</option>`).join('');
+  $('set-printer').value = s.printer;
+}
+
+const saveSettingsForm = () =>
+  call('saveSettings', {
+    shop_name: $('set-shop').value,
+    address: $('set-address').value,
+    phone: $('set-phone').value,
+    footer: $('set-footer').value,
+    printer: $('set-printer').value,
+  }).then(refreshBrand);
+
+$('set-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    await saveSettingsForm();
+    toast('บันทึกตั้งค่าแล้ว');
+  } catch {}
+});
+$('set-test').addEventListener('click', async () => {
+  try {
+    await saveSettingsForm();
+    const r = await call('testPrint');
+    r.ok ? toast('ส่งปริ้นทดสอบแล้ว') : toast(`ปริ้นไม่สำเร็จ: ${r.error || ''}`, true);
+  } catch {}
+});
+$('set-backup').addEventListener('click', async () => {
+  try {
+    const f = await call('backup');
+    if (f) toast(`Backup ไว้ที่ ${f}`);
+  } catch {}
+});
+$('set-restore').addEventListener('click', async () => {
+  try {
+    const f = await call('restore');
+    if (f) {
+      toast('กู้คืนข้อมูลแล้ว');
+      cart = [];
+      await refreshBrand();
+      await loadProducts();
+    }
+  } catch {}
+});
+
+// ---------- sync ----------
+const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) : '');
+
+function renderSyncStatus(st) {
+  const el = $('sync-status');
+  let text;
+  if (st.state === 'off') text = '⚪ ยังไม่เชื่อมต่อ';
+  else if (st.state === 'syncing') text = '🔄 กำลัง sync…';
+  else if (st.state === 'offline') text = `🔴 ออฟไลน์ · รอส่ง ${st.pending}`;
+  else if (st.state === 'error') text = '⚠️ sync ผิดพลาด';
+  else text = st.pending ? `🟡 รอส่ง ${st.pending}` : `🟢 sync แล้ว ${hhmm(st.last_sync)}`;
+  el.textContent = text;
+  el.title = [st.shop ? `ร้าน ${st.shop.name} (${st.shop.code})` : '', st.error].filter(Boolean).join('\n');
+  el.className = `sync-status ${st.state}`;
+  const detail = $('sync-detail');
+  if (detail) {
+    detail.textContent = [
+      st.last_sync ? `sync ล่าสุด ${new Date(st.last_sync).toLocaleString('th-TH')}` : 'ยังไม่เคย sync',
+      `รอส่ง ${st.pending} รายการ`,
+      st.error ? `ข้อผิดพลาด: ${st.error}` : '',
+    ].filter(Boolean).join(' · ');
+  }
+}
+
+window.api.onSyncStatus(async (st) => {
+  renderSyncStatus(st);
+  // มีข้อมูลใหม่จากเครื่องอื่น → โหลดหน้าที่ดูอยู่ใหม่ (ยกเว้นหน้าที่กำลังกรอกฟอร์ม)
+  if (st.changed && ['sell', 'home', 'history', 'products'].includes(currentPage)) {
+    await Promise.all([loadProducts(), loadStaff()]);
+    await pages[currentPage]();
+    refreshBrand();
+  }
+});
+
+async function renderSyncSettings() {
+  const cfg = await call('syncConfig');
+  $('sync-url').value = cfg.server_url;
+  $('sync-device').value = cfg.device_no || '1';
+  $('sync-token').value = '';
+  $('sync-token').placeholder = cfg.has_token ? '•••••• (ใส่ใหม่เฉพาะตอนเปลี่ยน token)' : '';
+  $('sync-shop').hidden = !cfg.shop_code;
+  $('sync-shop').innerHTML = cfg.shop_code ? `เชื่อมต่อกับสาขา <b>${esc(cfg.shop_label)}</b> (รหัส ${esc(cfg.shop_code)}) · เครื่องที่ ${esc(cfg.device_no)}` : '';
+  $('sync-connect').textContent = cfg.shop_code ? 'บันทึก / เชื่อมต่อใหม่' : 'เชื่อมต่อ';
+  renderSyncStatus(await call('syncStatus'));
+}
+
+$('sync-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = $('sync-connect');
+  btn.disabled = true;
+  try {
+    const cfg = await call('syncConfig');
+    const token = $('sync-token').value.trim();
+    if (!token && !cfg.has_token) return toast('กรุณาใส่ token', true);
+    const shop = await call('syncConnect', {
+      server_url: $('sync-url').value,
+      token: token || undefined,
+      device_no: $('sync-device').value,
+    });
+    toast(`เชื่อมต่อสาขา ${shop.name} แล้ว`);
+    await Promise.all([loadProducts(), loadStaff()]);
+    await renderSettings(); // ตั้งค่าร้าน/พนักงานของสาขานี้อาจมาจาก server
+    refreshBrand();
+  } catch {
+  } finally {
+    btn.disabled = false;
+  }
+});
+$('sync-now').addEventListener('click', () => call('syncNow').catch(() => {}));
+call('syncStatus').then(renderSyncStatus);
+
+refreshBrand();
+call('getVersion').then((v) => ($('app-version').textContent = `v${v}`));
+go('sell').then(() => $('sell-search').focus());
