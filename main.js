@@ -144,6 +144,18 @@ handle('sync:config', () => {
 handle('sync:shops', (cred) => sync.listShops(cred));
 handle('sync:connect', (req) => sync.connect(req));
 handle('sync:now', () => sync.syncNow());
+handle('sync:logout', async () => {
+  const file = dbFile();
+  const printer = db.getSettings().printer;
+  await db.backup(`${file}.before-logout`); // สำรองข้อมูลเดิมไว้กันพลาด
+  sync.stop();
+  db.close();
+  for (const ext of ['', '-wal', '-shm']) fs.rmSync(file + ext, { force: true });
+  db.open(file);
+  if (printer) db.saveSettings({ printer });
+  sync.init();
+  return true;
+});
 handle('printers:list', async () => (await win.webContents.getPrintersAsync()).map((p) => p.name));
 handle('print:test', () =>
   printReceipt({

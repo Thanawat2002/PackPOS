@@ -145,7 +145,7 @@ function kick() {
 
 function start() {
   stop();
-  if (!configured()) return emit();
+  if (!configured()) return emit({ error: '' });
   timer = setInterval(syncNow, INTERVAL_MS);
   setTimeout(syncNow, 1000);
 }

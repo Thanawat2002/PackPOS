@@ -257,7 +257,7 @@ $('cart-clear').addEventListener('click', () => clearCart());
 
 // คีย์ลัดหน้าขาย
 document.addEventListener('keydown', (e) => {
-  if (!$('page-sell').classList.contains('active') || document.querySelector('dialog[open]')) return;
+  if ($('app-shell').hidden || !$('page-sell').classList.contains('active') || document.querySelector('dialog[open]')) return;
   if (e.key === 'F12') {
     e.preventDefault();
     if (!$('cart-pay').disabled) $('cart-pay').click();
@@ -753,8 +753,11 @@ $('set-restore').addEventListener('click', async () => {
     if (f) {
       toast('กู้คืนข้อมูลแล้ว');
       cart = [];
+      const cfg = await call('syncConfig');
+      if (!cfg.connected) return showLogin();
       await refreshBrand();
       await loadProducts();
+      renderSettings();
     }
   } catch {}
 });
@@ -796,8 +799,8 @@ function renderSyncStatus(st) {
 
 window.api.onSyncStatus(async (st) => {
   renderSyncStatus(st);
-  // มีข้อมูลใหม่จากเครื่องอื่น → โหลดหน้าที่ดูอยู่ใหม่ (ยกเว้นหน้าที่กำลังกรอกฟอร์ม)
-  if (st.changed && ['sell', 'home', 'history', 'products'].includes(currentPage)) {
+  // มีข้อมูลใหม่จากเครื่องอื่น → โหลดหน้าที่ดูอยู่ใหม่ (ยกเว้นหน้าที่กำลังกรอกฟอร์ม หรือยังอยู่หน้า login)
+  if (!$('app-shell').hidden && st.changed && ['sell', 'home', 'history', 'products'].includes(currentPage)) {
     await Promise.all([loadProducts(), loadStaff()]);
     await pages[currentPage]();
     refreshBrand();
@@ -807,11 +810,9 @@ window.api.onSyncStatus(async (st) => {
 async function renderSyncSettings() {
   const cfg = await call('syncConfig');
   $('sync-connected').hidden = !cfg.connected;
-  $('sync-login').hidden = cfg.connected;
   $('sync-shop').innerHTML = cfg.connected
     ? `เชื่อมต่อกับสาขา <b>${esc(cfg.shop_label)}</b> (รหัส ${esc(cfg.shop_code)}) · เครื่องที่ ${esc(cfg.device_no)} · เลขบิล ${esc(cfg.shop_code + cfg.device_no)}-R-…`
     : '';
-  if (!cfg.connected) resetSyncLogin();
   renderSyncStatus(await call('syncStatus'));
 }
 
@@ -826,6 +827,22 @@ function resetSyncLogin() {
 }
 $('sync-back').addEventListener('click', resetSyncLogin);
 
+function showLogin() {
+  $('app-shell').hidden = true;
+  $('login-screen').hidden = false;
+  resetSyncLogin();
+  $('sync-user').focus();
+}
+
+async function enterApp() {
+  $('login-screen').hidden = true;
+  $('app-shell').hidden = false;
+  await refreshBrand();
+  renderSyncStatus(await call('syncStatus'));
+  await go('sell');
+  $('sell-search').focus();
+}
+
 // ใช้ window.api ตรงๆ เพื่อแสดง error ใต้ฟอร์ม แทน toast
 async function syncCall(fn, ...args) {
   const res = await window.api[fn](...args);
@@ -838,9 +855,7 @@ async function connectShop(cred, shopCode, btn) {
   const shop = await syncCall('syncConnect', { ...cred, shop_code: shopCode });
   toast(`เชื่อมต่อสาขา ${shop.name} แล้ว · เครื่องที่ ${shop.device_no}`);
   $('sync-pass').value = '';
-  await Promise.all([loadProducts(), loadStaff()]);
-  await renderSettings(); // ตั้งค่าร้าน/พนักงานของสาขานี้อาจมาจาก server
-  refreshBrand();
+  await enterApp();
 }
 
 $('sync-login').addEventListener('submit', async (e) => {
@@ -875,6 +890,38 @@ $('sync-login').addEventListener('submit', async (e) => {
   }
 });
 $('sync-now').addEventListener('click', () => call('syncNow').catch(() => {}));
+$('sync-logout').addEventListener('click', async () => {
+  const btn = $('sync-logout');
+  btn.disabled = true;
+  try {
+    const [cfg, st] = await Promise.all([call('syncConfig'), call('syncStatus')]);
+    const lines = [
+      `ออกจากระบบสาขา ${cfg.shop_label || ''} (${cfg.shop_code || ''})?`,
+      '',
+      '• ข้อมูลในเครื่องนี้จะถูกล้างเพื่อให้เชื่อมต่อสาขาใหม่ได้',
+      '• ระบบจะสำรองฐานข้อมูลเดิมไว้ที่ stock.db.before-logout อัตโนมัติ',
+      '• การตั้งค่าเครื่องพิมพ์จะยังคงอยู่',
+    ];
+    if (st.pending > 0) {
+      lines.unshift(`⚠️ คำเตือน: ยังมีรายการรอ sync ${st.pending} รายการที่ยังไม่ถูกส่งขึ้นเซิร์ฟเวอร์ (แนะนำให้กด "Sync ตอนนี้" ก่อน)\n`);
+    }
+    if (!confirm(lines.join('\n'))) return;
+    await call('syncLogout');
+    cart = [];
+    products = [];
+    staff = [];
+    localStorage.removeItem('sell_staff');
+    localStorage.removeItem('move_person');
+    $('sell-staff').value = '';
+    $('move-person').value = '';
+    $('sync-user').value = '';
+    showLogin();
+    toast('ออกจากระบบแล้ว');
+  } catch {
+  } finally {
+    btn.disabled = false;
+  }
+});
 call('syncStatus').then(renderSyncStatus);
 
 // ---------- อัปเดตโปรแกรม ----------
@@ -910,10 +957,10 @@ $('update-install').addEventListener('click', () => installUpdate().catch(() => 
 $('update-check').addEventListener('click', () => call('updateCheck').then(renderUpdate).catch(() => {}));
 window.api.onUpdateStatus(renderUpdate);
 
-refreshBrand();
 call('getVersion').then((v) => {
   appVersion = v;
   $('app-version').textContent = `v${v}`;
+  $('login-version').textContent = `PackPOS v${v}`;
   return call('updateStatus').then(renderUpdate);
 });
-go('sell').then(() => $('sell-search').focus());
+call('syncConfig').then((cfg) => (cfg.connected ? enterApp() : showLogin()));

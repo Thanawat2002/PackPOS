@@ -46,11 +46,26 @@
 
 * { box-sizing: border-box; }
 body {
-  margin: 0; display: flex; height: 100vh;
+  margin: 0; height: 100vh;
   font-family: var(--font); font-size: 15px; line-height: 1.5;
   color: var(--text); background: var(--bg);
   -webkit-font-smoothing: antialiased;
 }
+.app-shell { display: flex; width: 100%; height: 100vh; }
+
+/* ============ หน้าเข้าสู่ระบบ ============ */
+.login-screen {
+  width: 100%; height: 100vh;
+  display: flex; align-items: center; justify-content: center;
+  padding: 24px;
+}
+.login-card { width: 100%; max-width: 420px; padding: 28px 30px 24px; margin: 0; box-shadow: var(--shadow-lg); }
+.login-brand { display: flex; align-items: center; gap: 10px; font-size: 24px; font-weight: 700; margin-bottom: 8px; }
+.login-brand .ico { width: 28px; height: 28px; color: var(--accent); }
+.login-sub { margin-bottom: 18px; line-height: 1.5; }
+.login-card .btns { margin-top: 4px; }
+.login-card .btns .primary { flex: 1; }
+.login-ver { margin-top: 16px; text-align: center; font-size: 12px; color: var(--text-3); }
 [hidden] { display: none !important; }
 .ico { width: 18px; height: 18px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
@@ -256,7 +271,7 @@ dialog.done button { width: 100%; }
 .chip button { border: 0; background: none; color: var(--danger-text); padding: 0 8px; min-height: 26px; font-size: 16px; line-height: 1; border-radius: 999px; }
 .chip button:hover { background: var(--danger-soft); }
 .sync-shop { background: var(--accent-soft); color: var(--accent-text); border-radius: var(--radius-sm); padding: 8px 12px; }
-#sync-login { max-width: 420px; padding: 0; }
+#sync-login { max-width: none; padding: 0; }
 #sync-connected { display: flex; flex-direction: column; gap: 10px; }
 #sync-connected[hidden] { display: none !important; }
 .err { color: var(--danger-text); font-size: 14px; min-height: 0; }

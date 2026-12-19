@@ -7,6 +7,29 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- หน้าเข้าสู่ระบบ (แสดงก่อนเข้าแอพเมื่อเครื่องยังไม่เชื่อมต่อสาขา) -->
+  <section id="login-screen" class="login-screen" hidden>
+    <div class="card login-card">
+      <div class="login-brand">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 7.703 4.734a2 2 0 0 0 2.094 0L20.7 7"/><path d="m7.5 4.27 9 5.15"/></svg>
+        <span>PackPOS</span>
+      </div>
+      <p class="hint login-sub">เข้าสู่ระบบด้วยบัญชีสาขา หรือบัญชีเจ้าของ เพื่อเชื่อมต่อเครื่องนี้กับสาขา (ครั้งเดียวต่อเครื่อง · โปรแกรมไม่เก็บรหัสผ่าน)</p>
+      <form id="sync-login" class="form">
+        <label>Username <input id="sync-user" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+        <label>Password <input id="sync-pass" type="password" autocomplete="current-password" required></label>
+        <label id="sync-shop-row" hidden>สาขาของเครื่องนี้ <select id="sync-shop-select"></select></label>
+        <div class="err" id="sync-err" role="alert"></div>
+        <div class="btns">
+          <button type="submit" class="primary" id="sync-connect">เข้าสู่ระบบ</button>
+          <button type="button" id="sync-back" hidden>เปลี่ยนบัญชี</button>
+        </div>
+      </form>
+      <div class="login-ver" id="login-version"></div>
+    </div>
+  </section>
+
+  <div id="app-shell" class="app-shell" hidden>
   <nav>
     <div class="brand"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 7.703 4.734a2 2 0 0 0 2.094 0L20.7 7"/><path d="m7.5 4.27 9 5.15"/></svg><span id="brand">PackPOS</span></div>
     <button data-page="sell" class="active"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12"/></svg>ขาย</button>
@@ -184,21 +207,13 @@
       <div class="card form">
         <h2>ฐานข้อมูลกลาง (sync หลายสาขา)</h2>
         <p class="hint">ข้อมูลเก็บในเครื่องเสมอ เน็ตหลุดก็ขายต่อได้ เมื่อมีเน็ตจะ sync ขึ้น server เอง</p>
-        <div id="sync-connected" hidden>
+        <div id="sync-connected">
           <div id="sync-shop" class="sync-shop"></div>
-          <div class="btns"><button type="button" id="sync-now">Sync ตอนนี้</button></div>
-        </div>
-        <form id="sync-login" class="form" hidden>
-          <p class="hint">เข้าสู่ระบบด้วยบัญชีสาขา หรือบัญชีเจ้าของ ครั้งเดียวต่อเครื่อง · โปรแกรมไม่เก็บรหัสผ่าน</p>
-          <label>Username <input id="sync-user" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
-          <label>Password <input id="sync-pass" type="password" autocomplete="current-password"></label>
-          <label id="sync-shop-row" hidden>สาขาของเครื่องนี้ <select id="sync-shop-select"></select></label>
-          <div class="err" id="sync-err" role="alert"></div>
           <div class="btns">
-            <button type="submit" class="primary" id="sync-connect">เข้าสู่ระบบ</button>
-            <button type="button" id="sync-back" hidden>เปลี่ยนบัญชี</button>
+            <button type="button" id="sync-now">Sync ตอนนี้</button>
+            <button type="button" id="sync-logout" class="danger">ออกจากระบบ / เปลี่ยนสาขา</button>
           </div>
-        </form>
+        </div>
         <div id="sync-detail" class="hint"></div>
       </div>
       <div class="card form">
@@ -228,6 +243,7 @@
       </div>
     </section>
   </main>
+  </div>
 
   <dialog id="void-dialog">
     <form method="dialog" class="form">
