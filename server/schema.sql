@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS shops (
   code TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
   token_hash TEXT NOT NULL UNIQUE,
+  last_seen TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

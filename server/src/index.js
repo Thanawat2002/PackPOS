@@ -1,4 +1,5 @@
-// PackPOS sync API (Cloudflare Worker + D1)
+// PackPOS sync API + หน้าเว็บเจ้าของ (Cloudflare Worker + D1)
+import OWNER_PAGE from '../public/index.html';
 //
 // เครื่องหน้าร้านแต่ละเครื่องเก็บข้อมูลใน SQLite ของตัวเอง แล้วเรียก
 //   POST /api/push  ส่งรายการที่เปลี่ยนในเครื่องขึ้นมา
@@ -51,7 +52,14 @@ function bearer(req) {
 async function authShop(req, env) {
   const token = bearer(req);
   if (!token) return null;
-  return env.DB.prepare('SELECT id, code, name FROM shops WHERE token_hash = ?').bind(await sha256(token)).first();
+  return env.DB.prepare('SELECT id, code, name, last_seen FROM shops WHERE token_hash = ?').bind(await sha256(token)).first();
+}
+
+// บันทึกว่าสาขาติดต่อเข้ามาล่าสุดเมื่อไหร่ (เขียนไม่เกินทุก 2 นาที เพื่อประหยัดโควต้าเขียน)
+async function touchShop(env, shop) {
+  const now = new Date();
+  if (shop.last_seen && now - new Date(shop.last_seen) < 120_000) return;
+  await env.DB.prepare('UPDATE shops SET last_seen = ? WHERE id = ?').bind(now.toISOString(), shop.id).run();
 }
 
 /**
@@ -151,15 +159,84 @@ async function adminRotateToken(env, code) {
 }
 
 async function adminListShops(env) {
-  const { results } = await env.DB.prepare('SELECT id, code, name, created_at FROM shops ORDER BY code').all();
+  const { results } = await env.DB.prepare('SELECT id, code, name, created_at, last_seen FROM shops ORDER BY code').all();
   return json({ ok: true, shops: results });
 }
 
-export default {
-  async fetch(req, env) {
+// ---------- รายงานสำหรับเจ้าของ (อ่านอย่างเดียว) ----------
+// created_at ของบิลเป็นเวลาท้องถิ่นของเครื่องหน้าร้าน "YYYY-MM-DD HH:MM:SS" จึงตัดวันด้วย string ได้ตรงๆ
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const addDays = (day, n) => {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+function range(url) {
+  const from = url.searchParams.get('from');
+  const to = url.searchParams.get('to');
+  if (!DAY_RE.test(from || '') || !DAY_RE.test(to || '') || from > to) throw Object.assign(new Error('ช่วงวันที่ไม่ถูกต้อง'), { status: 400 });
+  return { from, to, end: addDays(to, 1) };
+}
+const shopFilter = (url, col = 'shop_id') => {
+  const shop = url.searchParams.get('shop') || '';
+  return shop ? { sql: ` AND ${col} = ?`, args: [shop] } : { sql: '', args: [] };
+};
+
+async function adminSummary(env, url) {
+  const { from, to, end } = range(url);
+  const chartFrom = [from, addDays(to, -13)].sort()[0]; // กราฟแสดงอย่างน้อย 14 วัน
+  const sf = shopFilter(url, 's.shop_id');
+  const [shops, daily, top] = await env.DB.batch([
+    env.DB.prepare('SELECT id, code, name, created_at, last_seen FROM shops ORDER BY code'),
+    env.DB.prepare(`SELECT shop_id, substr(created_at, 1, 10) AS day,
+        SUM(status = 'PAID') AS bills,
+        COALESCE(SUM(CASE WHEN status = 'PAID' THEN total END), 0) AS total,
+        COALESCE(SUM(CASE WHEN status = 'PAID' AND payment = 'CASH' THEN total END), 0) AS cash,
+        COALESCE(SUM(CASE WHEN status = 'PAID' AND payment = 'TRANSFER' THEN total END), 0) AS transfer,
+        SUM(status = 'VOID') AS voided
+      FROM sales WHERE created_at >= ? AND created_at < ? GROUP BY shop_id, day ORDER BY day`).bind(chartFrom, end),
+    env.DB.prepare(`SELECT i.product_id, i.name, i.size, i.unit, SUM(i.qty) AS qty, SUM(i.subtotal) AS revenue
+      FROM sale_items i JOIN sales s ON s.id = i.sale_id
+      WHERE s.status = 'PAID' AND s.created_at >= ? AND s.created_at < ?${sf.sql}
+      GROUP BY i.product_id ORDER BY revenue DESC LIMIT 10`).bind(from, end, ...sf.args),
+  ]);
+  return json({ ok: true, from, to, chart_from: chartFrom, shops: shops.results, daily: daily.results, top: top.results });
+}
+
+async function adminStock(env) {
+  const [products, stock] = await env.DB.batch([
+    env.DB.prepare('SELECT id, name, size, unit, price, min_qty, active, sort_order FROM products'),
+    env.DB.prepare('SELECT shop_id, product_id, SUM(qty) AS qty FROM movements GROUP BY shop_id, product_id'),
+  ]);
+  return json({ ok: true, products: products.results, stock: stock.results });
+}
+
+async function adminSales(env, url) {
+  const { from, end } = range(url);
+  const sf = shopFilter(url);
+  const status = url.searchParams.get('status') || '';
+  const st = ['PAID', 'VOID'].includes(status) ? { sql: ' AND status = ?', args: [status] } : { sql: '', args: [] };
+  const { results } = await env.DB.prepare(`SELECT id, shop_id, receipt_no, total, paid, change, payment, status, void_reason, voided_at, staff, created_at
+      FROM sales WHERE created_at >= ? AND created_at < ?${sf.sql}${st.sql} ORDER BY created_at DESC LIMIT 1000`)
+    .bind(from, end, ...sf.args, ...st.args).all();
+  return json({ ok: true, sales: results, truncated: results.length === 1000 });
+}
+
+async function adminSaleItems(env, id) {
+  const { results } = await env.DB.prepare('SELECT name, size, unit, price, qty, subtotal FROM sale_items WHERE sale_id = ? ORDER BY rowid').bind(id).all();
+  return json({ ok: true, items: results });
+}
+
+async function route(req, env) {
     const url = new URL(req.url);
     const path = url.pathname.replace(/\/+$/, '');
-    try {
+    {
+      if (path === '' || path === '/index.html') {
+        return new Response(OWNER_PAGE, {
+          headers: { 'content-type': 'text/html; charset=utf-8', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' },
+        });
+      }
+      if (path === '/favicon.ico') return new Response(null, { status: 204 });
       if (path === '/api/health') return json({ ok: true });
 
       if (path.startsWith('/api/admin/')) {
@@ -168,17 +245,30 @@ export default {
         if (path === '/api/admin/shops' && req.method === 'POST') return adminCreateShop(req, env);
         const m = path.match(/^\/api\/admin\/shops\/([A-Za-z0-9]+)\/token$/);
         if (m && req.method === 'POST') return adminRotateToken(env, m[1]);
+        if (req.method === 'GET' && path === '/api/admin/summary') return adminSummary(env, url);
+        if (req.method === 'GET' && path === '/api/admin/stock') return adminStock(env);
+        if (req.method === 'GET' && path === '/api/admin/sales') return adminSales(env, url);
+        const si = path.match(/^\/api\/admin\/sales\/([A-Za-z0-9-]+)\/items$/);
+        if (si && req.method === 'GET') return adminSaleItems(env, si[1]);
         return fail(404, 'not found');
       }
 
       const shop = await authShop(req, env);
       if (!shop) return fail(401, 'token ไม่ถูกต้อง');
+      await touchShop(env, shop);
       if (path === '/api/me') return json({ ok: true, shop });
       if (path === '/api/push' && req.method === 'POST') return push(req, env, shop);
       if (path === '/api/pull' && req.method === 'POST') return pull(req, env, shop);
       return fail(404, 'not found');
+    }
+}
+
+export default {
+  async fetch(req, env) {
+    try {
+      return await route(req, env); // await ให้ error จาก handler ที่เป็น async มาถึง catch นี้
     } catch (e) {
-      return fail(500, e.message || String(e));
+      return fail(e.status || 500, e.message || String(e));
     }
   },
 };
