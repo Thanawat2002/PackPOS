@@ -67,16 +67,16 @@ let currentPage = 'sell';
 
 async function go(page) {
   currentPage = page;
-  document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('active', b.dataset.page === page));
+  document.querySelectorAll('nav button[data-page]').forEach((b) => b.classList.toggle('active', b.dataset.page === page));
   document.querySelectorAll('.page').forEach((s) => s.classList.toggle('active', s.id === `page-${page}`));
   await Promise.all([loadProducts(), loadStaff()]);
   await pages[page]();
 }
-document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click', () => go(b.dataset.page)));
+document.querySelectorAll('nav button[data-page]').forEach((b) => b.addEventListener('click', () => go(b.dataset.page)));
 
 async function refreshBrand() {
   const s = await call('getSettings');
-  $('brand').textContent = `📦 ${s.shop_name || 'PackPOS'}`;
+  $('brand').textContent = s.shop_name || 'PackPOS';
 }
 
 // ---------- ขาย ----------
@@ -114,8 +114,8 @@ function renderSell() {
           const inCart = cart.find((l) => l.product_id === p.id)?.qty || 0;
           const left = p.stock_qty - inCart;
           return `<button class="prod-btn ${isLow(p) ? 'low' : ''} ${inCart ? 'picked' : ''}" data-add="${p.id}" ${left <= 0 ? 'disabled' : ''}>
-            ${inCart ? `<span class="badge">${inCart}</span>` : ''}
-            <span class="sz">${esc(p.size || p.name)}</span>
+            ${inCart ? `<span class="badge">${inCart}</span>` : isLow(p) ? '<span class="lowtag">ใกล้หมด</span>' : ''}
+            <span class="sz ${(p.size || p.name).length > 6 ? 'long' : ''}">${esc(p.size || p.name)}</span>
             <span class="n">${p.size ? esc(p.name) : '&nbsp;'}</span>
             <span class="foot"><span class="p">฿${money(p.price)}</span><span class="s">เหลือ ${left}</span></span>
           </button>`;
@@ -314,7 +314,7 @@ function renderHome() {
           (p) => `<tr class="${isLow(p) ? 'low' : ''}">
             <td>${esc(p.name)}</td><td>${esc(p.size)}</td>
             <td class="r">${money(p.price)}</td>
-            <td class="r qty">${p.stock_qty} ${esc(p.unit)}</td>
+            <td class="r qty">${p.stock_qty} ${esc(p.unit)}${p.stock_qty <= 0 ? '<span class="tag out">หมด</span>' : isLow(p) ? '<span class="tag warn">ใกล้หมด</span>' : ''}</td>
             <td class="r">${p.min_qty}</td>
             <td class="actions">
               <button class="small" data-act="IN" data-id="${p.id}">+ รับเข้า</button>
@@ -759,20 +759,31 @@ $('set-restore').addEventListener('click', async () => {
   } catch {}
 });
 
+// ---------- ไอคอน (Lucide, ISC license) ----------
+const ICON = {
+  cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
+  cloudOff: '<path d="m2 2 20 20"/><path d="M5.782 5.782A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.307-.193"/><path d="M21.532 16.5A4.5 4.5 0 0 0 17.5 10h-1.79A7.008 7.008 0 0 0 10 5.07"/>',
+  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+};
+const icon = (k) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`;
+
 // ---------- sync ----------
 const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) : '');
 
 function renderSyncStatus(st) {
   const el = $('sync-status');
-  let text;
-  if (st.state === 'off') text = '⚪ ยังไม่เชื่อมต่อ';
-  else if (st.state === 'syncing') text = '🔄 กำลัง sync…';
-  else if (st.state === 'offline') text = `🔴 ออฟไลน์ · รอส่ง ${st.pending}`;
-  else if (st.state === 'error') text = '⚠️ sync ผิดพลาด';
-  else text = st.pending ? `🟡 รอส่ง ${st.pending}` : `🟢 sync แล้ว ${hhmm(st.last_sync)}`;
-  el.textContent = text;
-  el.title = [st.shop ? `ร้าน ${st.shop.name} (${st.shop.code})` : '', st.error].filter(Boolean).join('\n');
-  el.className = `sync-status ${st.state}`;
+  let text, ico, cls = st.state;
+  if (st.state === 'off') [ico, text] = ['cloudOff', 'ยังไม่เชื่อมต่อ'];
+  else if (st.state === 'syncing') [ico, text] = ['refresh', 'กำลัง sync…'];
+  else if (st.state === 'offline') [ico, text] = ['cloudOff', `ออฟไลน์ · รอส่ง ${st.pending}`];
+  else if (st.state === 'error') [ico, text] = ['alert', 'sync ผิดพลาด'];
+  else if (st.pending) [ico, text, cls] = ['cloud', `รอส่ง ${st.pending}`, 'pending'];
+  else [ico, text] = ['cloud', `sync แล้ว ${hhmm(st.last_sync)}`];
+  el.innerHTML = `${icon(ico)}<span>${esc(text)}</span>`;
+  el.title = [text, st.shop ? `ร้าน ${st.shop.name} (${st.shop.code})` : '', st.error].filter(Boolean).join('\n');
+  el.className = `sync-status ${cls}`;
   const detail = $('sync-detail');
   if (detail) {
     detail.textContent = [
@@ -836,16 +847,16 @@ function renderUpdate(st) {
   const ready = st.state === 'ready';
   const btn = $('update-btn');
   btn.hidden = !ready;
-  btn.textContent = ready ? `⬆️ อัปเดต v${st.version}\nกดเพื่อรีสตาร์ท` : '';
+  btn.innerHTML = ready ? `${icon('download')}<span>อัปเดต v${esc(st.version)}<br>กดเพื่อรีสตาร์ท</span>` : '';
   $('update-install').hidden = !ready;
   const text = {
     dev: 'โหมดพัฒนา (เช็คอัปเดตเฉพาะโปรแกรมที่ติดตั้งบน Windows)',
     idle: 'ยังไม่ได้เช็ค',
     checking: 'กำลังเช็คเวอร์ชันใหม่…',
-    latest: '✅ เป็นเวอร์ชันล่าสุดแล้ว',
-    downloading: `⬇️ กำลังดาวน์โหลด v${st.version} · ${st.percent || 0}%`,
-    ready: `🟢 v${st.version} ดาวน์โหลดเสร็จแล้ว กดรีสตาร์ทเพื่อติดตั้ง (หรือจะติดตั้งเองตอนปิดโปรแกรม)`,
-    error: `⚠️ เช็คอัปเดตไม่สำเร็จ: ${st.error || ''}`,
+    latest: 'เป็นเวอร์ชันล่าสุดแล้ว',
+    downloading: `กำลังดาวน์โหลด v${st.version} · ${st.percent || 0}%`,
+    ready: `v${st.version} ดาวน์โหลดเสร็จแล้ว กดรีสตาร์ทเพื่อติดตั้ง (หรือจะติดตั้งเองตอนปิดโปรแกรม)`,
+    error: `เช็คอัปเดตไม่สำเร็จ: ${st.error || ''}`,
   }[st.state] || '';
   const checked = st.checked_at ? ` · เช็คล่าสุด ${new Date(st.checked_at).toLocaleString('th-TH')}` : '';
   $('update-detail').innerHTML = `เวอร์ชันปัจจุบัน <b>v${esc(appVersion)}</b> · ${esc(text)}${esc(checked)}`;
