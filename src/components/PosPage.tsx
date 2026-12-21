@@ -873,11 +873,11 @@ export function PosPage({
           {qrUrl && (
             <div className="flex flex-col bg-white">
               {/* Top THAI QR PAYMENT Header */}
-              <div className="flex items-center justify-center gap-2.5 bg-[#103866] px-5 py-3 text-white">
+              <div className="flex items-center justify-center gap-3 bg-[#103866] px-5 py-3 text-white">
                 <img
-                  src="/thai-qr-logo.png"
+                  src="/thai-qr-center.png"
                   alt="THAI QR"
-                  className="h-14 w-14 shrink-0 object-contain"
+                  className="h-14 w-14 shrink-0 rounded-xl bg-white p-1 object-contain"
                 />
                 <div className="text-left leading-none">
                   <div className="text-xl font-extrabold tracking-wider">THAI QR</div>
