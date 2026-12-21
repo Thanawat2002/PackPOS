@@ -54,15 +54,12 @@ It is designed for fast counter sales (boxes, poly mailers, packing supplies, et
 
 ```text
 PackPOS/
-├── main.js          # Electron main process, IPC handlers, printing, backup/restore
-├── preload.js       # Context bridge exposing safe APIs to the renderer
-├── db.js            # Local SQLite schema, migrations, POS/stock queries, sync outbox
-├── slip.js          # 58mm thermal receipt & stock slip HTML templates
-├── sync.js          # Offline-first push/pull sync client
-├── updater.js       # Auto-updater via GitHub Releases
-├── renderer/        # Desktop UI (HTML, CSS, JS, bundled Thai fonts)
-├── scripts/         # Release automation script (GitHub Releases)
-└── server/          # Cloudflare Worker + D1 sync server & Owner Web Dashboard
+├── src/
+│   ├── main/            # Electron main process (index, preload, db, slip, sync, license, updater)
+│   └── renderer/        # Desktop UI (HTML, CSS, JS, bundled Thai fonts)
+├── build/               # App icons & Windows NSIS installer script
+├── scripts/             # Release automation script (GitHub Releases)
+└── server/              # Cloudflare Worker + D1 sync server, SQL migrations & Owner Dashboard
 ```
 
 ### Getting Started (Development)
@@ -109,7 +106,7 @@ This builds the installer and publishes a GitHub Release with `.exe`, `.blockmap
 
 ### Data Storage & Backup
 
-- Local database path on Windows: `%APPDATA%\box-stock\stock.db` (kept for backward compatibility with earlier versions).
+- Local database path on Windows: `%APPDATA%\packpos\stock.db` (falls back to legacy `%APPDATA%\box-stock\stock.db` if already present).
 - Every restore creates a backup of the current database at `stock.db.before-restore`.
 
 ---
@@ -152,15 +149,12 @@ This builds the installer and publishes a GitHub Release with `.exe`, `.blockmap
 
 ```text
 PackPOS/
-├── main.js          # Electron main process, IPC, ระบบพิมพ์, Backup/Restore
-├── preload.js       # ตัวเชื่อม API ระหว่าง Main และ Renderer อย่างปลอดภัย
-├── db.js            # ฐานข้อมูล SQLite, migration, ขาย/สต๊อก, คิว outbox สำหรับ sync
-├── slip.js          # เทมเพลตใบเสร็จรับเงินและใบสต๊อกขนาด 58mm
-├── sync.js          # ตัวส่ง/รับข้อมูล sync แบบ offline-first
-├── updater.js       # ระบบเช็คและดาวน์โหลดอัปเดตอัตโนมัติ
-├── renderer/        # หน้าจอโปรแกรมหน้าร้าน (HTML, CSS, JS, ฟอนต์ภาษาไทย)
-├── scripts/         # สคริปต์ช่วยปล่อยเวอร์ชันขึ้น GitHub Releases
-└── server/          # Cloudflare Worker + D1 สำหรับ sync และหน้าเว็บเจ้าของร้าน
+├── src/
+│   ├── main/            # โค้ดฝั่ง Electron main process (index, preload, db, slip, sync, license, updater)
+│   └── renderer/        # หน้าจอโปรแกรมหน้าร้าน (HTML, CSS, JS, ฟอนต์ภาษาไทย)
+├── build/               # ไอคอนแอปและสคริปต์ตัวติดตั้ง Windows (NSIS)
+├── scripts/             # สคริปต์ช่วยปล่อยเวอร์ชันขึ้น GitHub Releases
+└── server/              # Cloudflare Worker + D1 (db/schema.sql, db/migrations/) และหน้าเว็บเจ้าของร้าน
 ```
 
 ### เริ่มต้นใช้งาน (สำหรับนักพัฒนา)
@@ -207,5 +201,5 @@ npm run release -- "สรุปสิ่งที่เปลี่ยนแป
 
 ### ที่เก็บข้อมูลและการสำรองข้อมูล
 
-- ไฟล์ฐานข้อมูลบน Windows: `%APPDATA%\box-stock\stock.db` (คงชื่อโฟลเดอร์เดิมเพื่อให้ติดตั้งทับแล้วข้อมูลยังอยู่ครบ)
+- ไฟล์ฐานข้อมูลบน Windows: `%APPDATA%\packpos\stock.db` (ถ้าเครื่องเดิมมี `%APPDATA%\box-stock\stock.db` อยู่แล้วจะใช้งานต่อให้อัตโนมัติ)
 - ทุกครั้งที่กู้คืนข้อมูล ระบบจะสำรองฐานข้อมูลเดิมไว้ที่ `stock.db.before-restore` อัตโนมัติ

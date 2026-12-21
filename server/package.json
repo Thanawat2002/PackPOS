@@ -1,13 +1,15 @@
 {
-  "name": "box-stock-sync",
+  "name": "packpos-sync",
   "private": true,
   "scripts": {
     "dev": "wrangler dev",
-    "db:init:local": "wrangler d1 execute box-stock --local --file=schema.sql",
-    "db:init": "wrangler d1 execute box-stock --remote --file=schema.sql",
-    "deploy": "wrangler deploy",
-    "db:migrate:002": "wrangler d1 execute box-stock --remote --file=migrate-002-admin-users.sql",
-    "add-admin": "node scripts/add-admin.js"
+    "dev:web": "bun run --cwd web dev",
+    "build:web": "bun run --cwd web build",
+    "db:init:local": "wrangler d1 execute packpos --local --file=db/schema.sql",
+    "db:init": "wrangler d1 execute packpos --remote --file=db/schema.sql",
+    "deploy": "bun run build:web && wrangler deploy",
+    "db:migrate:002": "wrangler d1 execute packpos --remote --file=db/migrations/002-admin-users.sql",
+    "add-admin": "bun scripts/add-admin.js"
   },
   "devDependencies": {
     "wrangler": "^3.99.0"

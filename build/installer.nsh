@@ -49,8 +49,10 @@ Var ppTail
 !macroend
 
 !macro customInit
-  ; ปิด Box Stock รุ่นเก่าถ้ายังเปิดอยู่ (ชื่อ exe ไม่เหมือน PackPOS ตัวติดตั้งเลยไม่รู้จัก)
-  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM "Box Stock.exe"'
+  ; บังคับปิด PackPOS และ Box Stock รุ่นเก่า (รวมโปรเซสลูกทั้งหมด) กันค้างขึ้น "cannot be closed"
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM "PackPOS.exe"'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM "Box Stock.exe"'
   Pop $0
   Sleep 500
 

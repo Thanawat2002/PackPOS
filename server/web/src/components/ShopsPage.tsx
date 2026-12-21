@@ -1,0 +1,750 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Copy } from 'lucide-react';
+import { toast } from 'sonner';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { ExpText, LicBadge, RelTimeBadge } from '@/components/StatusBadges';
+import { int, PLAN_TH } from '@/lib/format';
+import type { ApiFn, BranchAccount, LicenseKey, PlanType, Shop } from '@/types';
+
+interface ShopsPageProps {
+  api: ApiFn;
+  shops: Shop[];
+  reloadShops: () => Promise<Shop[]>;
+}
+
+export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
+  const [accounts, setAccounts] = useState<BranchAccount[]>([]);
+  const [licenses, setLicenses] = useState<LicenseKey[]>([]);
+  const [createdBanner, setCreatedBanner] = useState<{ title: string; username: string } | null>(
+    null
+  );
+  const [createdKey, setCreatedKey] = useState<LicenseKey | null>(null);
+
+  // Create shop form
+  const [shCode, setShCode] = useState('');
+  const [shName, setShName] = useState('');
+  const [shUser, setShUser] = useState('');
+  const [shPass, setShPass] = useState('');
+  const [shPlan, setShPlan] = useState<PlanType>('TRIAL');
+  const [shBusy, setShBusy] = useState(false);
+
+  // Create account form
+  const [accShop, setAccShop] = useState('');
+  const [accUser, setAccUser] = useState('');
+  const [accPass, setAccPass] = useState('');
+  const [accBusy, setAccBusy] = useState(false);
+
+  // Create license key form
+  const [keyPlan, setKeyPlan] = useState<PlanType>('MONTHLY');
+  const [keyNote, setKeyNote] = useState('');
+  const [keyBusy, setKeyBusy] = useState(false);
+
+  // License dialog
+  const [licShop, setLicShop] = useState<Shop | null>(null);
+  const [licMax, setLicMax] = useState(5);
+  const [licErr, setLicErr] = useState('');
+
+  // Reset account password dialog
+  const [resetUser, setResetUser] = useState('');
+  const [resetPass, setResetPass] = useState('');
+  const [resetErr, setResetErr] = useState('');
+
+  const loadAccounts = useCallback(async () => {
+    const d = await api<{ ok: true; accounts: BranchAccount[] }>('/accounts');
+    setAccounts(d.accounts);
+  }, [api]);
+
+  const loadLicenses = useCallback(async () => {
+    const d = await api<{ ok: true; licenses: LicenseKey[] }>('/licenses');
+    setLicenses(d.licenses);
+  }, [api]);
+
+  const loadAll = useCallback(async () => {
+    try {
+      const list = await reloadShops();
+      if (list.length) {
+        setAccShop((cur) => (list.some((s) => s.code === cur) ? cur : list[0].code));
+      }
+      await Promise.all([loadAccounts(), loadLicenses()]);
+    } catch {
+      // handled by api()
+    }
+  }, [reloadShops, loadAccounts, loadLicenses]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  async function handleCreateShop(e: FormEvent) {
+    e.preventDefault();
+    const code = shCode.trim().toUpperCase();
+    const name = shName.trim();
+    const username = shUser.trim();
+    if ((username || shPass) && !(username && shPass)) {
+      toast.error('ใส่ชื่อผู้ใช้และรหัสผ่านของสาขาให้ครบ หรือเว้นว่างทั้งคู่');
+      return;
+    }
+    setShBusy(true);
+    try {
+      const d = await api<{ ok: true; shop: Shop; username?: string }>('/shops', {
+        method: 'POST',
+        body: JSON.stringify({
+          code,
+          name,
+          plan: shPlan,
+          username: username || undefined,
+          password: shPass || undefined,
+        }),
+      });
+      setShCode('');
+      setShName('');
+      setShUser('');
+      setShPass('');
+      setShPlan('TRIAL');
+      await loadAll();
+      setCreatedBanner({
+        title: `สร้างสาขา ${d.shop.name} (${d.shop.code}) แล้ว`,
+        username: d.username || '',
+      });
+    } catch {
+      // handled by api()
+    } finally {
+      setShBusy(false);
+    }
+  }
+
+  async function handleCreateAccount(e: FormEvent) {
+    e.preventDefault();
+    setAccBusy(true);
+    try {
+      const d = await api<{ ok: true; username: string; shop: Shop }>('/accounts', {
+        method: 'POST',
+        body: JSON.stringify({
+          shop_code: accShop,
+          username: accUser.trim(),
+          password: accPass,
+        }),
+      });
+      setAccUser('');
+      setAccPass('');
+      toast.success(`สร้างบัญชี ${d.username} ให้สาขา ${d.shop.name} แล้ว`);
+      await loadAccounts();
+    } catch {
+      // handled by api()
+    } finally {
+      setAccBusy(false);
+    }
+  }
+
+  async function handleDeleteAccount(username: string) {
+    if (
+      !window.confirm(
+        `ลบบัญชี ${username}?\n\nเครื่องที่เชื่อมไว้แล้วยังใช้งานต่อได้ แต่จะใช้บัญชีนี้เชื่อมเครื่องใหม่ไม่ได้อีก`
+      )
+    ) {
+      return;
+    }
+    try {
+      await api(`/accounts/${encodeURIComponent(username)}`, { method: 'DELETE' });
+      toast.success(`ลบบัญชี ${username} แล้ว`);
+      await loadAccounts();
+    } catch {
+      // handled by api()
+    }
+  }
+
+  async function handleResetPassword(e: FormEvent) {
+    e.preventDefault();
+    setResetErr('');
+    try {
+      await api(`/accounts/${encodeURIComponent(resetUser)}/password`, {
+        method: 'POST',
+        body: JSON.stringify({ password: resetPass }),
+      });
+      const u = resetUser;
+      setResetUser('');
+      setResetPass('');
+      toast.success(`ตั้งรหัสใหม่ให้ ${u} แล้ว`);
+      await loadAccounts();
+    } catch (err) {
+      setResetErr(err instanceof Error ? err.message : 'เกิดข้อผิดพลาด');
+    }
+  }
+
+  function openLicModal(shop: Shop) {
+    setLicShop(shop);
+    setLicMax(shop.max_devices || 5);
+    setLicErr('');
+  }
+
+  async function submitShopLicense(payload: { action?: 'extend' | 'set'; plan?: PlanType }) {
+    if (!licShop) return;
+    setLicErr('');
+    try {
+      await api(`/shops/${encodeURIComponent(licShop.code)}/license`, {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, max_devices: Number(licMax) || 5 }),
+      });
+      setLicShop(null);
+      toast.success('อัปเดตสิทธิ์การใช้งานแล้ว');
+      await loadAll();
+    } catch (err) {
+      setLicErr(err instanceof Error ? err.message : 'เกิดข้อผิดพลาด');
+    }
+  }
+
+  async function handleCreateKey(e: FormEvent) {
+    e.preventDefault();
+    setKeyBusy(true);
+    try {
+      const { license } = await api<{ ok: true; license: LicenseKey }>('/licenses', {
+        method: 'POST',
+        body: JSON.stringify({ plan: keyPlan, note: keyNote.trim() }),
+      });
+      setKeyNote('');
+      setCreatedKey(license);
+      await loadLicenses();
+    } catch {
+      // handled by api()
+    } finally {
+      setKeyBusy(false);
+    }
+  }
+
+  async function handleDeleteKey(code: string) {
+    if (!window.confirm(`ลบรหัส ${code}?`)) return;
+    try {
+      await api(`/licenses/${encodeURIComponent(code)}`, { method: 'DELETE' });
+      toast.success('ลบรหัสแล้ว');
+      await loadLicenses();
+    } catch {
+      // handled by api()
+    }
+  }
+
+  return (
+    <section className="space-y-4">
+      <Card>
+        <CardHeader>
+          <CardTitle>สาขาทั้งหมด</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {shops.length ? (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>รหัส</TableHead>
+                  <TableHead>ชื่อ</TableHead>
+                  <TableHead>แพ็กเกจ</TableHead>
+                  <TableHead>ใช้ได้ถึง</TableHead>
+                  <TableHead className="text-right">เครื่อง</TableHead>
+                  <TableHead>อัปเดตล่าสุด</TableHead>
+                  <TableHead />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {shops.map((s) => (
+                  <TableRow key={s.id}>
+                    <TableCell>
+                      <b>{s.code}</b>
+                    </TableCell>
+                    <TableCell>{s.name}</TableCell>
+                    <TableCell>
+                      <LicBadge shop={s} />
+                    </TableCell>
+                    <TableCell>
+                      <ExpText shop={s} />
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {int(s.device_count || 0)} / {int(s.max_devices || 5)}
+                    </TableCell>
+                    <TableCell>
+                      <RelTimeBadge iso={s.last_seen} />
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button variant="outline" size="sm" onClick={() => openLicModal(s)}>
+                        จัดการสิทธิ์
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          ) : (
+            <div className="py-6 text-center text-sm text-muted-foreground">ยังไม่มีสาขา</div>
+          )}
+
+          {createdBanner && (
+            <div className="mt-3 rounded-lg bg-amber-100 p-3.5 text-sm">
+              <div className="font-semibold">{createdBanner.title}</div>
+              <div className="mt-1">
+                {createdBanner.username ? (
+                  <>
+                    บัญชีสาขา: <b>{createdBanner.username}</b> · ใช้เข้าสู่ระบบในโปรแกรม PackPOS
+                    ได้ทันที
+                  </>
+                ) : (
+                  'ยังไม่มีบัญชีสาขา · สร้างได้ที่ส่วน "บัญชีสาขา" หรือใช้บัญชีเจ้าของเข้าสู่ระบบ'
+                )}
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-2"
+                onClick={() => setCreatedBanner(null)}
+              >
+                ปิด
+              </Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>บัญชีสาขา</CardTitle>
+          <CardDescription>
+            ใช้เข้าสู่ระบบในโปรแกรม PackPOS ได้เฉพาะสาขาของบัญชีนั้น (เข้าหน้าเว็บเจ้าของไม่ได้)
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {accounts.length ? (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>ชื่อผู้ใช้</TableHead>
+                  <TableHead>สาขา</TableHead>
+                  <TableHead>สร้างเมื่อ</TableHead>
+                  <TableHead>สถานะ</TableHead>
+                  <TableHead />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {accounts.map((a) => {
+                  const locked = Boolean(a.locked_until && new Date(a.locked_until) > new Date());
+                  return (
+                    <TableRow key={a.username}>
+                      <TableCell>
+                        <b>{a.username}</b>
+                      </TableCell>
+                      <TableCell>
+                        {a.shop_name} ({a.shop_code})
+                      </TableCell>
+                      <TableCell>{(a.created_at || '').slice(0, 10)}</TableCell>
+                      <TableCell>
+                        {locked ? (
+                          <Badge variant="warn">ล็อกชั่วคราว</Badge>
+                        ) : (
+                          <Badge variant="ok">ใช้งานได้</Badge>
+                        )}
+                      </TableCell>
+                      <TableCell className="space-x-1.5 text-right">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setResetUser(a.username);
+                            setResetPass('');
+                            setResetErr('');
+                          }}
+                        >
+                          ตั้งรหัสใหม่
+                        </Button>
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          onClick={() => handleDeleteAccount(a.username)}
+                        >
+                          ลบ
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          ) : (
+            <div className="py-6 text-center text-sm text-muted-foreground">ยังไม่มีบัญชีสาขา</div>
+          )}
+
+          <form className="mt-4 flex flex-wrap items-end gap-2.5" onSubmit={handleCreateAccount}>
+            <label className="grid gap-1 text-xs font-medium text-slate-600">
+              สาขา
+              <Select
+                value={accShop}
+                onChange={(e) => setAccShop(e.target.value)}
+                required
+                className="w-52"
+              >
+                {shops.map((s) => (
+                  <option key={s.code} value={s.code}>
+                    {s.name} ({s.code})
+                  </option>
+                ))}
+              </Select>
+            </label>
+            <label className="grid gap-1 text-xs font-medium text-slate-600">
+              ชื่อผู้ใช้ (a-z 0-9 _ . -)
+              <Input
+                value={accUser}
+                onChange={(e) => setAccUser(e.target.value)}
+                required
+                pattern="[a-zA-Z0-9_.\-]{3,32}"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="เช่น sm-staff"
+                className="w-44"
+              />
+            </label>
+            <label className="grid gap-1 text-xs font-medium text-slate-600">
+              รหัสผ่าน (อย่างน้อย 8 ตัว)
+              <Input
+                type="password"
+                value={accPass}
+                onChange={(e) => setAccPass(e.target.value)}
+                required
+                minLength={8}
+                autoComplete="new-password"
+                className="w-44"
+              />
+            </label>
+            <Button type="submit" disabled={accBusy || !shops.length}>
+              สร้างบัญชี
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>เพิ่มสาขา</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <form className="flex flex-wrap items-end gap-2.5" onSubmit={handleCreateShop}>
+            <label className="grid gap-1 text-xs font-medium text-slate-600">
+              รหัสสาขา (A-Z, 0-9 ยาว 2-6 ตัว)
+              <Input
+                value={shCode}
+                onChange={(e) => setShCode(e.target.value)}
+                required
+                maxLength={6}
+                pattern="[A-Za-z0-9]{2,6}"
+                placeholder="เช่น BK"
+                className="w-40 uppercase"
+              />
+            </label>
+            <label className="grid gap-1 text-xs font-medium text-slate-600">
+              ชื่อสาขา (ใช้เป็นหัวใบเสร็จเริ่มต้น)
+              <Input
+                value={shName}
+                onChange={(e) => setShName(e.target.value)}
+                required
+                placeholder="เช่น สาขาบางเขน"
+                className="w-64"
+              />
+            </label>
+            <label className="grid gap-1 text-xs font-medium text-slate-600">
+              ชื่อผู้ใช้ของสาขา (ไม่บังคับ)
+              <Input
+                value={shUser}
+                onChange={(e) => setShUser(e.target.value)}
+                pattern="[a-zA-Z0-9_.\-]{3,32}"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="เช่น bk-staff"
+                className="w-44"
+              />
+            </label>
+            <label className="grid gap-1 text-xs font-medium text-slate-600">
+              รหัสผ่านของสาขา
+              <Input
+                type="password"
+                value={shPass}
+                onChange={(e) => setShPass(e.target.value)}
+                minLength={8}
+                autoComplete="new-password"
+                className="w-44"
+              />
+            </label>
+            <label className="grid gap-1 text-xs font-medium text-slate-600">
+              แพ็กเกจเริ่มต้น
+              <Select
+                value={shPlan}
+                onChange={(e) => setShPlan(e.target.value as PlanType)}
+                className="w-44"
+              >
+                <option value="TRIAL">ทดลองใช้ (14 วัน)</option>
+                <option value="MONTHLY">รายเดือน (30 วัน)</option>
+                <option value="YEARLY">รายปี (365 วัน)</option>
+                <option value="LIFETIME">ถาวร</option>
+              </Select>
+            </label>
+            <Button type="submit" disabled={shBusy}>
+              สร้างสาขา
+            </Button>
+          </form>
+          <p className="mt-3 text-xs text-muted-foreground">
+            รหัสสาขาจะใช้นำหน้าเลขบิล (เปลี่ยนภายหลังไม่ได้) ·
+            ใส่ชื่อผู้ใช้และรหัสผ่านเพื่อสร้างบัญชีสาขาไปพร้อมกันได้เลย
+          </p>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>รหัสต่ออายุ (License Key)</CardTitle>
+          <CardDescription>
+            สร้างรหัสส่งให้สาขานำไปกรอกในโปรแกรม PackPOS เพื่อต่ออายุหรือเปลี่ยนแพ็กเกจได้ทันที
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form className="mb-4 flex flex-wrap items-end gap-2.5" onSubmit={handleCreateKey}>
+            <label className="grid gap-1 text-xs font-medium text-slate-600">
+              แพ็กเกจ
+              <Select
+                value={keyPlan}
+                onChange={(e) => setKeyPlan(e.target.value as PlanType)}
+                className="w-44"
+              >
+                <option value="MONTHLY">รายเดือน (30 วัน)</option>
+                <option value="YEARLY">รายปี (365 วัน)</option>
+                <option value="LIFETIME">ถาวร</option>
+                <option value="TRIAL">ทดลองใช้ (14 วัน)</option>
+              </Select>
+            </label>
+            <label className="grid gap-1 text-xs font-medium text-slate-600">
+              หมายเหตุ (ไม่บังคับ)
+              <Input
+                value={keyNote}
+                onChange={(e) => setKeyNote(e.target.value)}
+                placeholder="เช่น โอนแล้ว 20/12"
+                className="w-56"
+              />
+            </label>
+            <Button type="submit" disabled={keyBusy}>
+              สร้างรหัส
+            </Button>
+          </form>
+
+          {createdKey && (
+            <div className="mb-4 rounded-lg bg-amber-100 p-3.5 text-sm">
+              <div className="font-semibold">
+                สร้างรหัสต่ออายุแล้ว ({PLAN_TH[createdKey.plan] || createdKey.plan})
+              </div>
+              <code className="my-2 block break-all rounded-md bg-card px-2.5 py-2 font-mono text-sm">
+                {createdKey.code}
+              </code>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    navigator.clipboard
+                      ?.writeText(createdKey.code)
+                      .then(() => toast.success('คัดลอกรหัสแล้ว'))
+                  }
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  คัดลอกรหัส
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setCreatedKey(null)}
+                >
+                  ปิด
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {licenses.length ? (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>รหัสต่ออายุ</TableHead>
+                  <TableHead>แพ็กเกจ</TableHead>
+                  <TableHead>สถานะ</TableHead>
+                  <TableHead>หมายเหตุ</TableHead>
+                  <TableHead>สร้างเมื่อ</TableHead>
+                  <TableHead />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {licenses.map((k) => (
+                  <TableRow key={k.code}>
+                    <TableCell>
+                      <code className="font-mono text-xs">{k.code}</code>
+                    </TableCell>
+                    <TableCell>
+                      {PLAN_TH[k.plan] || k.plan}
+                      {k.days ? ` (${k.days} วัน)` : ''}
+                    </TableCell>
+                    <TableCell>
+                      {k.used_shop_id ? (
+                        <Badge variant="off">ใช้แล้ว ({k.shop_code || '-'})</Badge>
+                      ) : (
+                        <Badge variant="ok">พร้อมใช้</Badge>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      {k.note || <span className="text-muted-foreground">-</span>}
+                    </TableCell>
+                    <TableCell>{(k.created_at || '').slice(0, 10)}</TableCell>
+                    <TableCell className="text-right">
+                      {!k.used_shop_id && (
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          onClick={() => handleDeleteKey(k.code)}
+                        >
+                          ลบ
+                        </Button>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          ) : (
+            <div className="py-6 text-center text-sm text-muted-foreground">ยังไม่มีรหัสต่ออายุ</div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Dialog open={Boolean(licShop)} onOpenChange={(open) => !open && setLicShop(null)}>
+        <DialogContent>
+          {licShop && (
+            <>
+              <DialogHeader>
+                <DialogTitle>
+                  จัดการสิทธิ์ · {licShop.name} ({licShop.code})
+                </DialogTitle>
+                <DialogDescription className="flex flex-wrap items-center gap-1.5 pt-1">
+                  ปัจจุบัน: <LicBadge shop={licShop} /> · ใช้ได้ถึง <ExpText shop={licShop} />
+                </DialogDescription>
+              </DialogHeader>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  submitShopLicense({});
+                }}
+                className="grid gap-3"
+              >
+                <label className="grid gap-1 text-xs font-medium text-slate-600">
+                  จำนวนเครื่องสูงสุดต่อสาขา
+                  <Input
+                    type="number"
+                    min={1}
+                    max={99}
+                    value={licMax}
+                    onChange={(e) => setLicMax(Number(e.target.value))}
+                    required
+                  />
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => submitShopLicense({ action: 'extend', plan: 'MONTHLY' })}
+                  >
+                    +30 วัน (รายเดือน)
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => submitShopLicense({ action: 'extend', plan: 'YEARLY' })}
+                  >
+                    +1 ปี (รายปี)
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => submitShopLicense({ action: 'set', plan: 'LIFETIME' })}
+                  >
+                    ตั้งเป็นถาวร
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => submitShopLicense({ action: 'extend', plan: 'TRIAL' })}
+                  >
+                    +14 วัน (ทดลอง)
+                  </Button>
+                </div>
+                {licErr && <div className="text-sm text-red-700">{licErr}</div>}
+                <div className="mt-1 flex items-center justify-between gap-2">
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    onClick={() => {
+                      if (window.confirm(`ระงับสิทธิ์การใช้งานสาขา ${licShop.code}?`)) {
+                        submitShopLicense({ action: 'set', plan: 'SUSPENDED' });
+                      }
+                    }}
+                  >
+                    ระงับสิทธิ์
+                  </Button>
+                  <div className="flex gap-2">
+                    <Button type="button" variant="outline" onClick={() => setLicShop(null)}>
+                      ปิด
+                    </Button>
+                    <Button type="submit">บันทึกจำนวนเครื่อง</Button>
+                  </div>
+                </div>
+              </form>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(resetUser)} onOpenChange={(open) => !open && setResetUser('')}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>ตั้งรหัสผ่านใหม่ให้ {resetUser}</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleResetPassword} className="grid gap-2.5">
+            <Input
+              type="password"
+              value={resetPass}
+              onChange={(e) => setResetPass(e.target.value)}
+              placeholder="รหัสผ่านใหม่ (อย่างน้อย 8 ตัว)"
+              minLength={8}
+              autoComplete="new-password"
+              required
+            />
+            {resetErr && <div className="text-sm text-red-700">{resetErr}</div>}
+            <div className="mt-1 flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setResetUser('')}>
+                ยกเลิก
+              </Button>
+              <Button type="submit">บันทึก</Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </section>
+  );
+}

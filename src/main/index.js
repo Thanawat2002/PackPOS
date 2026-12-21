@@ -7,11 +7,11 @@ const sync = require('./sync');
 const license = require('./license');
 const updater = require('./updater');
 
-// เปลี่ยนชื่อโปรแกรมจาก Box Stock เป็น PackPOS แล้ว แต่ยังใช้โฟลเดอร์ข้อมูลเดิม
-// เพื่อให้ติดตั้งทับแล้วข้อมูลเดิมยังอยู่ (เลือกโฟลเดอร์ที่มี stock.db อยู่แล้วก่อน)
+// ใช้โฟลเดอร์ packpos เป็นหลัก แต่ยังคงรองรับโฟลเดอร์เดิม (box-stock / Box Stock)
+// หากเครื่องเดิมมี stock.db อยู่แล้ว เพื่อให้ติดตั้งทับแล้วข้อมูลไม่หาย
 if (app.isPackaged) {
   const appData = app.getPath('appData');
-  const dirs = ['box-stock', 'Box Stock'].map((d) => path.join(appData, d));
+  const dirs = ['packpos', 'box-stock', 'Box Stock'].map((d) => path.join(appData, d));
   app.setPath('userData', dirs.find((d) => fs.existsSync(path.join(d, 'stock.db'))) || dirs[0]);
 }
 // ใช้ตอนทดสอบ: แยกโฟลเดอร์ข้อมูลไม่ให้ปนกับข้อมูลเดิม
@@ -27,14 +27,22 @@ function createWindow() {
     minHeight: 680,
     show: false,
     title: 'PackPOS',
-    icon: path.join(__dirname, 'build', 'icon.png'),
+    icon: path.join(__dirname, '..', '..', 'build', 'icon.png'),
     autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   win.once('ready-to-show', () => {
     win.maximize();
     win.show();
+  });
+  // ปิดหน้าต่างหลักแล้วปิดโปรเซสทั้งหมดทันที กันหน้าต่างซ่อนสำหรับพิมพ์ค้างใน Task Manager
+  win.on('closed', () => {
+    win = null;
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed()) w.destroy();
+    }
+    app.quit();
   });
 }
 
@@ -67,7 +75,7 @@ async function printHtml(html, { title = 'ตัวอย่าง', preview = f
         pageSize: { width: is80 ? 80000 : 58000, height },
       },
       (ok, reason) => {
-        pw.close();
+        if (!pw.isDestroyed()) pw.close();
         resolve(ok ? { ok: true } : { ok: false, error: reason });
       }
     );
@@ -180,7 +188,7 @@ handle('export:csv', async ({ kind, filter } = {}) => {
   return filePath;
 });
 
-handle('app:version', () => require('./package.json').version);
+handle('app:version', () => require('../../package.json').version);
 handle('update:status', () => updater.status());
 handle('update:check', () => updater.check());
 handle('update:install', () => updater.install());
@@ -273,9 +281,18 @@ app.whenReady().then(() => {
   updater.init((st) => win && !win.isDestroyed() && win.webContents.send('update:status', st));
 });
 
-app.on('window-all-closed', () => {
+let cleanedUp = false;
+function cleanup() {
+  if (cleanedUp) return;
+  cleanedUp = true;
   updater.stop();
   sync.stop();
   db.close();
+}
+
+app.on('before-quit', cleanup);
+
+app.on('window-all-closed', () => {
+  cleanup();
   app.quit();
 });

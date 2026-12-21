@@ -5,7 +5,7 @@ const db = require('./db');
 const license = require('./license');
 
 // server กลางของ PackPOS (เปลี่ยนตอนทดสอบได้ด้วย env PACKPOS_SERVER)
-const SERVER_URL = process.env.PACKPOS_SERVER || 'https://box-stock-sync.fippo.workers.dev';
+const SERVER_URL = process.env.PACKPOS_SERVER || 'https://packpos-sync.fippo.workers.dev';
 
 const INTERVAL_MS = 30_000; // sync ตามรอบ
 const KICK_DELAY_MS = 2_000; // หลังบันทึกข้อมูล รอสักพักแล้ว sync (รวมหลายรายการในรอบเดียว)

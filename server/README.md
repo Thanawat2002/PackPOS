@@ -7,30 +7,31 @@
 ทำในโฟลเดอร์ `server/`
 
 ```bash
-npm install
-npx wrangler login
-npx wrangler d1 create box-stock
+bun install
+bun install --cwd web
+bunx wrangler login
+bunx wrangler d1 create packpos
 ```
 
 นำ `database_id` ที่ได้ไปใส่ใน `wrangler.toml` แล้วรัน:
 
 ```bash
-npm run db:init
-npx wrangler secret put ADMIN_TOKEN
-npm run deploy
+bun run db:init
+bunx wrangler secret put ADMIN_TOKEN
+bun run deploy
 ```
 
 - `ADMIN_TOKEN` = กุญแจสำรองของเจ้าของระบบ ใช้เรียก `/api/admin/*` ตรงๆ (หน้าเว็บใช้ username/password) ตั้งให้ยาวและเดายาก
-- หลัง deploy จะได้ URL เช่น `https://box-stock-sync.<ชื่อบัญชี>.workers.dev`
+- หลัง deploy จะได้ URL เช่น `https://packpos-sync.<ชื่อบัญชี>.workers.dev`
 
 ## หน้าเว็บเจ้าของ
 
-เปิด URL ของ Worker (เช่น `https://box-stock-sync.<ชื่อบัญชี>.workers.dev/`) แล้วเข้าสู่ระบบด้วย username/password
+เปิด URL ของ Worker (เช่น `https://packpos-sync.<ชื่อบัญชี>.workers.dev/`) แล้วเข้าสู่ระบบด้วย username/password
 
 สร้างบัญชี หรือตั้งรหัสผ่านใหม่เมื่อลืม (รันบน Mac ที่ login wrangler ไว้ ระบบจะถามรหัสผ่านแบบไม่แสดงบนจอ):
 
 ```bash
-npm run add-admin -- owner
+bun run add-admin -- owner
 ```
 
 - ถ้ามีชื่อนี้อยู่แล้ว = ตั้งรหัสใหม่ ปลดล็อก และออกจากระบบทุกเครื่อง
@@ -47,10 +48,12 @@ npm run add-admin -- owner
 ถ้าฐานข้อมูลสร้างไว้ก่อนมีหน้าเว็บนี้ ให้รันคำสั่งนี้ครั้งเดียว:
 
 ```bash
-npx wrangler d1 execute box-stock --remote --file=migrate-001-last-seen.sql
-npx wrangler d1 execute box-stock --remote --file=migrate-002-admin-users.sql
-npx wrangler d1 execute box-stock --remote --file=migrate-003-devices.sql
-npx wrangler d1 execute box-stock --remote --file=migrate-004-shop-accounts.sql
+bunx wrangler d1 execute packpos --remote --file=db/migrations/001-last-seen.sql
+bunx wrangler d1 execute packpos --remote --file=db/migrations/002-admin-users.sql
+bunx wrangler d1 execute packpos --remote --file=db/migrations/003-devices.sql
+bunx wrangler d1 execute packpos --remote --file=db/migrations/004-shop-accounts.sql
+bunx wrangler d1 execute packpos --remote --file=db/migrations/005-sale-discount-note.sql
+bunx wrangler d1 execute packpos --remote --file=db/migrations/006-license.sql
 ```
 
 ## สร้างสาขา (ได้ token ของสาขา)
@@ -58,7 +61,7 @@ npx wrangler d1 execute box-stock --remote --file=migrate-004-shop-accounts.sql
 สร้างจากหน้าเว็บเจ้าของ (แท็บ "สาขา") ได้เลย หรือใช้คำสั่ง:
 
 ```bash
-curl -X POST https://box-stock-sync.<ชื่อบัญชี>.workers.dev/api/admin/shops \
+curl -X POST https://packpos-sync.<ชื่อบัญชี>.workers.dev/api/admin/shops \
   -H "Authorization: Bearer <ADMIN_TOKEN>" -H "content-type: application/json" \
   -d '{"code":"SM","name":"Flash สายไหม88"}'
 ```
@@ -80,11 +83,12 @@ curl -X POST https://.../api/admin/shops/SM/token -H "Authorization: Bearer <ADM
 
 ```bash
 echo "ADMIN_TOKEN=dev-admin-token" > .dev.vars
-npm run db:init:local
-npm run dev
+bun run db:init:local
+bun run build:web
+bun run dev
 ```
 
-ได้ server ที่ `http://127.0.0.1:8787`
+ได้ server ที่ `http://127.0.0.1:8787` (ถ้าแก้หน้าเว็บ React แบบ live reload ให้รัน `bun run dev:web` คู่กันที่ `http://localhost:5173`)
 
 ## หลักการ sync
 

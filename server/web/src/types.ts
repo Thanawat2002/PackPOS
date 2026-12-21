@@ -1,0 +1,113 @@
+export type PlanType = 'TRIAL' | 'MONTHLY' | 'YEARLY' | 'LIFETIME' | 'SUSPENDED';
+
+export type PageId = 'overview' | 'stock' | 'sales' | 'shops';
+
+export type RangeId = 'today' | 'yesterday' | '7' | '30' | 'month';
+
+export type BadgeVariant = 'ok' | 'warn' | 'void' | 'off';
+
+export interface Shop {
+  id: string;
+  code: string;
+  name: string;
+  plan?: PlanType;
+  expires_at?: string | null;
+  max_devices?: number;
+  device_count?: number;
+  last_seen?: string | null;
+}
+
+export interface DailyRow {
+  day: string;
+  shop_id: string;
+  bills: number;
+  total: number;
+  cash: number;
+  transfer: number;
+  voided: number;
+}
+
+export interface TopProduct {
+  name: string;
+  size: string;
+  unit: string;
+  qty: number;
+  revenue: number;
+}
+
+export interface SummaryResponse {
+  ok: true;
+  shops: Shop[];
+  daily: DailyRow[];
+  top: TopProduct[];
+  chart_from: string;
+}
+
+export interface Product {
+  id: string;
+  name: string;
+  size: string;
+  unit: string;
+  price: number;
+  sort_order: number;
+  min_qty: number;
+  active: number;
+}
+
+export interface StockRow {
+  shop_id: string;
+  product_id: string;
+  qty: number;
+}
+
+export interface StockResponse {
+  ok: true;
+  products: Product[];
+  stock: StockRow[];
+}
+
+export interface Sale {
+  id: string;
+  shop_id: string;
+  receipt_no: string;
+  total: number;
+  discount: number;
+  note: string | null;
+  paid: number;
+  change: number;
+  payment: 'CASH' | 'TRANSFER' | string;
+  status: 'PAID' | 'VOID' | string;
+  void_reason: string | null;
+  voided_at: string | null;
+  staff: string | null;
+  created_at: string;
+}
+
+export interface SaleItem {
+  name: string;
+  size: string;
+  unit: string;
+  price: number;
+  qty: number;
+  subtotal: number;
+}
+
+export interface BranchAccount {
+  username: string;
+  shop_code: string;
+  shop_name: string;
+  created_at: string;
+  locked_until?: string | null;
+}
+
+export interface LicenseKey {
+  code: string;
+  plan: PlanType;
+  days: number | null;
+  note: string | null;
+  created_at: string;
+  used_shop_id?: string | null;
+  shop_code?: string | null;
+}
+
+export type ApiFn = <T = Record<string, unknown>>(path: string, opts?: RequestInit) => Promise<T>;

@@ -1,5 +1,4 @@
-// PackPOS sync API + หน้าเว็บเจ้าของ (Cloudflare Worker + D1)
-import OWNER_PAGE from '../public/index.html';
+// PackPOS sync API + หน้าเว็บเจ้าของ (Cloudflare Worker + D1 + React static assets)
 //
 // เครื่องหน้าร้านแต่ละเครื่องเก็บข้อมูลใน SQLite ของตัวเอง แล้วเรียก
 //   POST /api/push  ส่งรายการที่เปลี่ยนในเครื่องขึ้นมา
@@ -581,12 +580,11 @@ async function route(req, env) {
     const url = new URL(req.url);
     const path = url.pathname.replace(/\/+$/, '');
     {
-      if (path === '' || path === '/index.html') {
-        return new Response(OWNER_PAGE, {
-          headers: { 'content-type': 'text/html; charset=utf-8', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' },
-        });
+      if (!path.startsWith('/api/')) {
+        if (path === '/favicon.ico') return new Response(null, { status: 204 });
+        if (env.ASSETS) return env.ASSETS.fetch(req);
+        return fail(404, 'not found');
       }
-      if (path === '/favicon.ico') return new Response(null, { status: 204 });
       if (path === '/api/health') return json({ ok: true });
       if (path === '/api/device/login' && req.method === 'POST') return deviceLogin(req, env);
 

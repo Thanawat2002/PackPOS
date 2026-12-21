@@ -65,7 +65,7 @@ function ask(prompt) {
 VALUES ('${username}', '${passHash}', 0, NULL, '${now}', '${now}')
 ON CONFLICT(username) DO UPDATE SET pass_hash = excluded.pass_hash, failed_count = 0, locked_until = NULL, updated_at = excluded.updated_at;
 DELETE FROM admin_sessions WHERE username = '${username}';`;
-  execFileSync('npx', ['wrangler', 'd1', 'execute', 'box-stock', local ? '--local' : '--remote', '--command', sql], {
+  execFileSync('bunx', ['wrangler', 'd1', 'execute', 'packpos', local ? '--local' : '--remote', '--command', sql], {
     cwd: path.join(__dirname, '..'),
     stdio: ['ignore', 'ignore', 'inherit'],
   });
