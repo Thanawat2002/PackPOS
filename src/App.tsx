@@ -22,6 +22,7 @@ const DEFAULT_SETTINGS: SettingsMap = {
   logo: '',
   qr_image: '',
   qr_label: '',
+  promptpay_id: '',
   printer: '',
   paper_width: '58',
 };
@@ -56,6 +57,10 @@ export default function App() {
   }, []);
 
   const checkForUpdate = useCallback(async (silent = true) => {
+    if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+      if (!silent) toast.info('บนมือถือให้อัปเดตผ่านตัวติดตั้งเวอร์ชันใหม่ครับ');
+      return;
+    }
     try {
       const update = await check();
       if (update) {
@@ -128,7 +133,7 @@ export default function App() {
   const readOnly = Boolean(syncStatus?.license?.read_only);
 
   return (
-    <div className="flex min-h-screen bg-background">
+    <div className="flex min-h-screen flex-col bg-background md:flex-row">
       <Sidebar
         page={page}
         onNavigate={setPage}
@@ -139,7 +144,7 @@ export default function App() {
         onInstallUpdate={installUpdate}
       />
 
-      <main className="min-w-0 flex-1 overflow-y-auto p-4">
+      <main className="min-w-0 flex-1 overflow-y-auto p-3 pb-20 sm:p-4 md:pb-4">
         {page === 'pos' && (
           <PosPage
             products={products}

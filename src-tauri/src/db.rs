@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA_V4: &str = r#"
   CREATE TABLE IF NOT EXISTS products (
@@ -21,6 +21,7 @@ const SCHEMA_V4: &str = r#"
     min_qty INTEGER NOT NULL DEFAULT 0,
     active INTEGER NOT NULL DEFAULT 1,
     stock_qty INTEGER NOT NULL DEFAULT 0,
+    barcode TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS sales (
@@ -96,6 +97,7 @@ const SHOP_DEFAULTS: &[(&str, &str)] = &[
     ("logo", ""),
     ("qr_image", ""),
     ("qr_label", ""),
+    ("promptpay_id", ""),
 ];
 
 const LOCAL_DEFAULTS: &[(&str, &str)] = &[("printer", ""), ("paper_width", "58")];
@@ -135,6 +137,7 @@ pub struct Product {
     pub min_qty: i64,
     pub active: i64,
     pub stock_qty: i64,
+    pub barcode: String,
     pub updated_at: String,
 }
 
@@ -147,6 +150,7 @@ pub struct SaveProductInput {
     pub price: Option<f64>,
     pub min_qty: Option<i64>,
     pub sort_order: Option<i64>,
+    pub barcode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -283,6 +287,7 @@ pub struct SyncConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShopInfo {
+    #[serde(default)]
     pub id: String,
     pub code: String,
     pub name: String,
@@ -333,27 +338,48 @@ impl Db {
             self.conn
                 .execute_batch(SCHEMA_V4)
                 .map_err(|e| format!("สร้างตารางไม่สำเร็จ: {e}"))?;
-        } else if version == 3 {
-            let mut stmt = self
-                .conn
-                .prepare("PRAGMA table_info(sales)")
-                .map_err(|e| e.to_string())?;
-            let cols: Vec<String> = stmt
-                .query_map([], |r| r.get::<_, String>(1))
-                .map_err(|e| e.to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            if !cols.iter().any(|c| c == "discount") {
-                self.conn
-                    .execute("ALTER TABLE sales ADD COLUMN discount REAL NOT NULL DEFAULT 0", [])
+        } else {
+            if version == 3 {
+                let mut stmt = self
+                    .conn
+                    .prepare("PRAGMA table_info(sales)")
                     .map_err(|e| e.to_string())?;
+                let cols: Vec<String> = stmt
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .map_err(|e| e.to_string())?
+                    .filter_map(Result::ok)
+                    .collect();
+                if !cols.iter().any(|c| c == "discount") {
+                    self.conn
+                        .execute("ALTER TABLE sales ADD COLUMN discount REAL NOT NULL DEFAULT 0", [])
+                        .map_err(|e| e.to_string())?;
+                }
+                if !cols.iter().any(|c| c == "note") {
+                    self.conn
+                        .execute("ALTER TABLE sales ADD COLUMN note TEXT NOT NULL DEFAULT ''", [])
+                        .map_err(|e| e.to_string())?;
+                }
             }
-            if !cols.iter().any(|c| c == "note") {
-                self.conn
-                    .execute("ALTER TABLE sales ADD COLUMN note TEXT NOT NULL DEFAULT ''", [])
+            if version < 5 {
+                let mut stmt = self
+                    .conn
+                    .prepare("PRAGMA table_info(products)")
                     .map_err(|e| e.to_string())?;
+                let cols: Vec<String> = stmt
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .map_err(|e| e.to_string())?
+                    .filter_map(Result::ok)
+                    .collect();
+                if !cols.iter().any(|c| c == "barcode") {
+                    self.conn
+                        .execute("ALTER TABLE products ADD COLUMN barcode TEXT NOT NULL DEFAULT ''", [])
+                        .map_err(|e| e.to_string())?;
+                }
             }
         }
+        let _ = self
+            .conn
+            .execute("CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode)", []);
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(|e| e.to_string())?;
@@ -433,9 +459,9 @@ impl Db {
     // ---------- products ----------
     pub fn list_products(&self, include_inactive: bool) -> Result<Vec<Product>, String> {
         let sql = if include_inactive {
-            "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,updated_at FROM products ORDER BY name, size"
+            "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,updated_at FROM products ORDER BY name, size"
         } else {
-            "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,updated_at FROM products WHERE active = 1 ORDER BY name, size"
+            "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,updated_at FROM products WHERE active = 1 ORDER BY name, size"
         };
         let mut stmt = self.conn.prepare(sql).map_err(|e| e.to_string())?;
         let rows = stmt
@@ -450,7 +476,8 @@ impl Db {
                     min_qty: r.get(6)?,
                     active: r.get(7)?,
                     stock_qty: r.get(8)?,
-                    updated_at: r.get(9)?,
+                    barcode: r.get(9)?,
+                    updated_at: r.get(10)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -476,14 +503,15 @@ impl Db {
         };
         let min_qty = p.min_qty.unwrap_or(0).max(0);
         let sort_order = p.sort_order.unwrap_or(0);
+        let barcode = p.barcode.unwrap_or_default().trim().to_string();
         let updated_at = now_iso();
 
         self.conn
             .execute(
-                "INSERT INTO products (id,name,size,unit,price,min_qty,sort_order,updated_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
-                 ON CONFLICT(id) DO UPDATE SET name=?2, size=?3, unit=?4, price=?5, min_qty=?6, sort_order=?7, updated_at=?8",
-                params![id, name, size, unit, price, min_qty, sort_order, updated_at],
+                "INSERT INTO products (id,name,size,unit,price,min_qty,sort_order,barcode,updated_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+                 ON CONFLICT(id) DO UPDATE SET name=?2, size=?3, unit=?4, price=?5, min_qty=?6, sort_order=?7, barcode=?8, updated_at=?9",
+                params![id, name, size, unit, price, min_qty, sort_order, barcode, updated_at],
             )
             .map_err(|e| e.to_string())?;
         self.enqueue("products", &id)?;
@@ -690,7 +718,7 @@ impl Db {
             let p: Product = self
                 .conn
                 .query_row(
-                    "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,updated_at FROM products WHERE id = ?1",
+                    "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,updated_at FROM products WHERE id = ?1",
                     [&pid],
                     |r| {
                         Ok(Product {
@@ -703,7 +731,8 @@ impl Db {
                             min_qty: r.get(6)?,
                             active: r.get(7)?,
                             stock_qty: r.get(8)?,
-                            updated_at: r.get(9)?,
+                            barcode: r.get(9)?,
+                            updated_at: r.get(10)?,
                         })
                     },
                 )
@@ -1272,7 +1301,7 @@ impl Db {
                 "products" => self
                     .conn
                     .query_row(
-                        "SELECT id,name,size,unit,price,sort_order,min_qty,active,updated_at FROM products WHERE id=?1",
+                        "SELECT id,name,size,unit,price,sort_order,min_qty,active,barcode,updated_at FROM products WHERE id=?1",
                         [&row_id],
                         |r| {
                             Ok(json!({
@@ -1284,7 +1313,8 @@ impl Db {
                                 "sort_order": r.get::<_, i64>(5)?,
                                 "min_qty": r.get::<_, i64>(6)?,
                                 "active": r.get::<_, i64>(7)?,
-                                "updated_at": r.get::<_, String>(8)?,
+                                "barcode": r.get::<_, String>(8)?,
+                                "updated_at": r.get::<_, String>(9)?,
                             }))
                         },
                     )
@@ -1434,9 +1464,9 @@ impl Db {
                 any = true;
                 self.conn
                     .execute(
-                        "INSERT INTO products (id,name,size,unit,price,sort_order,min_qty,active,updated_at)
-                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
-                         ON CONFLICT(id) DO UPDATE SET name=excluded.name,size=excluded.size,unit=excluded.unit,price=excluded.price,sort_order=excluded.sort_order,min_qty=excluded.min_qty,active=excluded.active,updated_at=excluded.updated_at
+                        "INSERT INTO products (id,name,size,unit,price,sort_order,min_qty,active,barcode,updated_at)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+                         ON CONFLICT(id) DO UPDATE SET name=excluded.name,size=excluded.size,unit=excluded.unit,price=excluded.price,sort_order=excluded.sort_order,min_qty=excluded.min_qty,active=excluded.active,barcode=excluded.barcode,updated_at=excluded.updated_at
                          WHERE excluded.updated_at > products.updated_at",
                         params![
                             r["id"].as_str().unwrap_or(""),
@@ -1447,6 +1477,7 @@ impl Db {
                             r["sort_order"].as_i64().unwrap_or(0),
                             r["min_qty"].as_i64().unwrap_or(0),
                             r["active"].as_i64().unwrap_or(1),
+                            r["barcode"].as_str().unwrap_or(""),
                             r["updated_at"].as_str().unwrap_or(""),
                         ],
                     )

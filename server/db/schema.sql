@@ -25,10 +25,12 @@ CREATE TABLE IF NOT EXISTS products (
   sort_order INTEGER NOT NULL DEFAULT 0,
   min_qty INTEGER NOT NULL DEFAULT 0,
   active INTEGER NOT NULL DEFAULT 1,
+  barcode TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL,
   seq INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_products_seq ON products(seq);
+CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode);
 
 CREATE TABLE IF NOT EXISTS shop_settings (
   shop_id TEXT NOT NULL,

@@ -10,7 +10,7 @@
 const TABLES = {
   products: {
     mode: 'lww', scoped: false, key: ['id'],
-    cols: ['id', 'name', 'size', 'unit', 'price', 'sort_order', 'min_qty', 'active', 'updated_at'],
+    cols: ['id', 'name', 'size', 'unit', 'price', 'sort_order', 'min_qty', 'active', 'barcode', 'updated_at'],
   },
   shop_settings: {
     mode: 'lww', scoped: true, key: ['shop_id', 'key'],

@@ -246,6 +246,15 @@ export function SettingsPage({
               </Select>
             </label>
             <label className="grid gap-1 text-xs font-medium text-slate-600 sm:col-span-2">
+              รหัสพร้อมเพย์ (Dynamic PromptPay QR ล็อกยอดโอนอัตโนมัติ)
+              <Input
+                value={form.promptpay_id}
+                onChange={(e) => setForm({ ...form, promptpay_id: e.target.value })}
+                placeholder="เบอร์มือถือ 10 หลัก (08xxxxxxxx) หรือ เลขบัตรประชาชน / Tax ID 13 หลัก"
+                className="font-mono"
+              />
+            </label>
+            <label className="grid gap-1 text-xs font-medium text-slate-600 sm:col-span-2">
               ข้อความท้ายใบเสร็จ
               <Input
                 value={form.footer}

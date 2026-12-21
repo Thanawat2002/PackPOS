@@ -32,7 +32,7 @@ export function ProductsPage({ products, readOnly, onRefresh }: ProductsPageProp
   const list = useMemo(() => {
     const q = search.trim().toLowerCase();
     return [...products]
-      .filter((p) => !q || `${p.name} ${p.size}`.toLowerCase().includes(q))
+      .filter((p) => !q || `${p.name} ${p.size} ${p.barcode}`.toLowerCase().includes(q))
       .sort(sortProducts);
   }, [products, search]);
 
@@ -49,6 +49,7 @@ export function ProductsPage({ products, readOnly, onRefresh }: ProductsPageProp
         price: Number(editing.price) || 0,
         min_qty: Number(editing.min_qty) || 0,
         sort_order: Number(editing.sort_order) || 0,
+        barcode: editing.barcode || '',
       });
       setEditing(null);
       toast.success('บันทึกสินค้าแล้ว');
@@ -74,10 +75,11 @@ export function ProductsPage({ products, readOnly, onRefresh }: ProductsPageProp
     try {
       const saved = await api.exportCsv(
         `packpos-stock-${todayStr()}.csv`,
-        ['สินค้า', 'ขนาด', 'หน่วย', 'ราคาขาย', 'คงเหลือ', 'แจ้งเตือนเมื่อ <=', 'สถานะ'],
+        ['สินค้า', 'ขนาด', 'บาร์โค้ด', 'หน่วย', 'ราคาขาย', 'คงเหลือ', 'แจ้งเตือนเมื่อ <=', 'สถานะ'],
         list.map((p) => [
           p.name,
           p.size,
+          p.barcode || '',
           p.unit,
           p.price,
           p.stock_qty,
@@ -112,7 +114,15 @@ export function ProductsPage({ products, readOnly, onRefresh }: ProductsPageProp
               size="sm"
               disabled={readOnly}
               onClick={() =>
-                setEditing({ name: '', size: '', unit: 'ใบ', price: 0, min_qty: 0, sort_order: 0 })
+                setEditing({
+                  name: '',
+                  size: '',
+                  unit: 'ใบ',
+                  price: 0,
+                  min_qty: 0,
+                  sort_order: 0,
+                  barcode: '',
+                })
               }
             >
               <Plus className="h-4 w-4" />
@@ -127,6 +137,7 @@ export function ProductsPage({ products, readOnly, onRefresh }: ProductsPageProp
                 <TableRow>
                   <TableHead>ชื่อสินค้า</TableHead>
                   <TableHead>ขนาด</TableHead>
+                  <TableHead>บาร์โค้ด</TableHead>
                   <TableHead>หน่วย</TableHead>
                   <TableHead className="text-right">ราคาขาย</TableHead>
                   <TableHead className="text-right">คงเหลือ</TableHead>
@@ -140,6 +151,9 @@ export function ProductsPage({ products, readOnly, onRefresh }: ProductsPageProp
                   <TableRow key={p.id} className={!p.active ? 'opacity-60' : ''}>
                     <TableCell className="font-medium">{p.name}</TableCell>
                     <TableCell>{p.size || '-'}</TableCell>
+                    <TableCell className="font-mono text-xs text-muted-foreground">
+                      {p.barcode || '-'}
+                    </TableCell>
                     <TableCell>{p.unit}</TableCell>
                     <TableCell className="text-right">{money(p.price)}</TableCell>
                     <TableCell className="text-right font-semibold">{int(p.stock_qty)}</TableCell>
@@ -211,6 +225,15 @@ export function ProductsPage({ products, readOnly, onRefresh }: ProductsPageProp
                   />
                 </label>
               </div>
+              <label className="grid gap-1 text-xs font-medium text-slate-600">
+                บาร์โค้ด / SKU (ยิงสแกนเนอร์ใส่ช่องนี้ได้)
+                <Input
+                  value={editing.barcode || ''}
+                  onChange={(e) => setEditing({ ...editing, barcode: e.target.value })}
+                  placeholder="ไม่บังคับ เช่น 8851234567890"
+                  className="font-mono"
+                />
+              </label>
               <div className="grid grid-cols-3 gap-2">
                 <label className="grid gap-1 text-xs font-medium text-slate-600">
                   ราคาขาย (฿)

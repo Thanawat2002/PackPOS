@@ -23,25 +23,38 @@ struct AppState {
     sync_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
-/// เลือกโฟลเดอร์ฐานข้อมูล: packpos ก่อน แต่ถ้าเครื่องเดิมมี box-stock/Box Stock ที่มี stock.db จะใช้ต่อให้อัตโนมัติ
+/// เลือกโฟลเดอร์ฐานข้อมูล:
+/// - บน Mobile (Android/iOS): ใช้ app_data_dir()/stock.db
+/// - บน Desktop: ใช้ packpos/stock.db ก่อน แต่ถ้าเครื่องเดิมมี box-stock/Box Stock ที่มี stock.db จะใช้ต่อให้อัตโนมัติ
 fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, String> {
     if let Ok(custom) = std::env::var("PACKPOS_DATA_DIR") {
         if !custom.trim().is_empty() {
             return Ok(PathBuf::from(custom).join("stock.db"));
         }
     }
-    let config_dir = app
-        .path()
-        .config_dir()
-        .map_err(|e| format!("หาโฟลเดอร์ข้อมูลไม่ได้: {e}"))?;
-    let candidates = ["packpos", "box-stock", "Box Stock"];
-    for name in candidates {
-        let candidate = config_dir.join(name).join("stock.db");
-        if candidate.exists() {
-            return Ok(candidate);
-        }
+    #[cfg(mobile)]
+    {
+        let data_dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| format!("หาโฟลเดอร์ข้อมูลไม่ได้: {e}"))?;
+        return Ok(data_dir.join("stock.db"));
     }
-    Ok(config_dir.join("packpos").join("stock.db"))
+    #[cfg(not(mobile))]
+    {
+        let config_dir = app
+            .path()
+            .config_dir()
+            .map_err(|e| format!("หาโฟลเดอร์ข้อมูลไม่ได้: {e}"))?;
+        let candidates = ["packpos", "box-stock", "Box Stock"];
+        for name in candidates {
+            let candidate = config_dir.join(name).join("stock.db");
+            if candidate.exists() {
+                return Ok(candidate);
+            }
+        }
+        Ok(config_dir.join("packpos").join("stock.db"))
+    }
 }
 
 fn spawn_kick_sync(state: &AppState, app: AppHandle) {
@@ -353,8 +366,19 @@ fn list_printers() -> Vec<String> {
 }
 
 #[tauri::command]
-fn print_html(app: AppHandle, html: String, title: String) -> Result<(), String> {
-    printer::print_html(&app, &html, &title)
+fn print_html(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    html: String,
+    title: String,
+) -> Result<(), String> {
+    let settings = state.db.lock().map_err(|_| "DB lock error")?.get_settings();
+    let printer_name = settings.get("printer").cloned().unwrap_or_default();
+    let paper_width = settings
+        .get("paper_width")
+        .cloned()
+        .unwrap_or_else(|| "58".to_string());
+    printer::print_html(&app, &html, &title, &printer_name, &paper_width)
 }
 
 #[tauri::command]
@@ -392,9 +416,11 @@ fn app_version(app: AppHandle) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+
+    builder
         .setup(|app| {
             let db_path = resolve_db_path(app.handle())?;
             let database = Db::open(db_path)?;

@@ -67,10 +67,24 @@ jobs:
           "@
           Set-Content -Path "release-assets/latest.yml" -Value $yml -Encoding UTF8
 
-          # แนบไฟล์ .sig ถ้ามีการเซ็น Tauri updater
+          # แนบไฟล์ .sig และสร้าง latest.json สำหรับ Tauri Updater (v2.0.0+)
           $sig = Get-ChildItem "$nsisDir/*.sig" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($sig) {
             Copy-Item $sig.FullName "release-assets/$targetName.sig"
+            $sigText = (Get-Content $sig.FullName -Raw).Trim()
+            $downloadUrl = "https://github.com/Thanawat2002/PackPOS/releases/download/v$ver/$targetName"
+            $latestJson = @{
+              version = $ver
+              notes = "PackPOS v$ver"
+              pub_date = $date
+              platforms = @{
+                "windows-x86_64" = @{
+                  signature = $sigText
+                  url = $downloadUrl
+                }
+              }
+            } | ConvertTo-Json -Depth 5
+            Set-Content -Path "release-assets/latest.json" -Value $latestJson -Encoding UTF8
           }
 
       - name: Upload GitHub Release

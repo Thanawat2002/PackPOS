@@ -12,6 +12,7 @@ export interface Product {
   min_qty: number;
   active: number;
   stock_qty: number;
+  barcode: string;
   updated_at: string;
 }
 
@@ -23,6 +24,7 @@ export interface SaveProductInput {
   price?: number;
   min_qty?: number;
   sort_order?: number;
+  barcode?: string;
 }
 
 export interface Movement {
@@ -143,6 +145,7 @@ export interface SettingsMap {
   logo: string;
   qr_image: string;
   qr_label: string;
+  promptpay_id: string;
   printer: string;
   paper_width: '58' | '80';
   [key: string]: string;
