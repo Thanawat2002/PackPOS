@@ -19,7 +19,7 @@ const NAV_ITEMS: { id: DesktopPage; label: string; shortLabel: string; icon: typ
   { id: 'pos', label: 'ขายสินค้า', shortLabel: 'ขาย', icon: ShoppingCart },
   { id: 'stock', label: 'สต๊อกสินค้า', shortLabel: 'สต๊อก', icon: Boxes },
   { id: 'products', label: 'สินค้า', shortLabel: 'สินค้า', icon: Tag },
-  { id: 'history', label: 'ประวัติการขาย', shortLabel: 'บิล', icon: History },
+  { id: 'history', label: 'ประวัติบิล', shortLabel: 'บิล', icon: History },
   { id: 'settings', label: 'ตั้งค่า', shortLabel: 'ตั้งค่า', icon: Settings },
 ];
 
@@ -47,41 +47,54 @@ export function Sidebar({
 
   return (
     <>
-      {/* Mobile Top Bar (< md) */}
-      <header className="sticky top-0 z-20 flex items-center justify-between gap-2 bg-slate-900 px-3 py-2.5 text-white md:hidden">
-        <div className="flex min-w-0 items-center gap-2">
-          <Package className="h-5 w-5 shrink-0 text-emerald-400" />
-          <div className="min-w-0">
-            <div className="truncate text-sm font-bold leading-tight">PackPOS</div>
-            {syncStatus?.shop && (
-              <div className="truncate text-[11px] text-slate-400">
-                {syncStatus.shop.name} ({syncStatus.shop.code})
+      {/* Mobile Top Bar (< md) — with iOS safe-area top padding */}
+      <header className="sticky top-0 z-20 border-b border-slate-800/80 bg-slate-900 pt-[env(safe-area-inset-top)] text-white md:hidden">
+        <div className="flex h-13 items-center justify-between gap-2 px-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
+              <Package className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-sm font-bold leading-tight">
+                {syncStatus?.shop?.name || 'PackPOS'}
               </div>
-            )}
+              <div className="truncate text-[11px] text-slate-400">
+                {syncStatus?.shop ? `PackPOS · ${syncStatus.shop.code}` : `v${version}`}
+              </div>
+            </div>
           </div>
+
+          <button
+            onClick={onSyncNow}
+            disabled={syncing}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors active:scale-95 disabled:opacity-50"
+          >
+            {offline ? (
+              <CloudOff className="h-3.5 w-3.5 text-amber-400" />
+            ) : (
+              <Cloud className="h-3.5 w-3.5 text-emerald-400" />
+            )}
+            <span>
+              {syncing
+                ? 'ซิงค์...'
+                : offline
+                  ? 'ออฟไลน์'
+                  : syncStatus?.pending
+                    ? `รอ ${syncStatus.pending}`
+                    : 'ซิงค์แล้ว'}
+            </span>
+            <RefreshCw className={cn('h-3 w-3 text-slate-400', syncing && 'animate-spin')} />
+          </button>
         </div>
-        <button
-          onClick={onSyncNow}
-          disabled={syncing}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 disabled:opacity-50"
-        >
-          {offline ? (
-            <CloudOff className="h-3.5 w-3.5 text-amber-400" />
-          ) : (
-            <Cloud className="h-3.5 w-3.5 text-emerald-400" />
-          )}
-          <span>
-            {syncing ? 'ซิงค์...' : offline ? 'ออฟไลน์' : syncStatus?.pending ? `รอ ${syncStatus.pending}` : 'ซิงค์แล้ว'}
-          </span>
-          <RefreshCw className={cn('h-3 w-3', syncing && 'animate-spin')} />
-        </button>
       </header>
 
-      {/* Desktop / Tablet Sidebar (>= md) */}
-      <aside className="hidden w-56 shrink-0 flex-col bg-slate-900 text-slate-200 md:flex">
-        <div className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-4">
-          <Package className="h-6 w-6 text-emerald-400" />
-          <div className="min-w-0">
+      {/* Tablet Icon Rail (md) / Desktop Sidebar (lg+) */}
+      <aside className="hidden shrink-0 flex-col border-r border-slate-800 bg-slate-900 text-slate-200 md:flex md:w-[72px] lg:w-52">
+        <div className="flex items-center justify-center gap-2.5 border-b border-slate-800 px-3 py-4 lg:justify-start lg:px-4">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
+            <Package className="h-5 w-5" />
+          </div>
+          <div className="hidden min-w-0 lg:block">
             <div className="text-base font-bold leading-tight text-white">PackPOS</div>
             {syncStatus?.shop && (
               <div className="truncate text-xs text-slate-400">
@@ -91,95 +104,113 @@ export function Sidebar({
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 p-2.5">
-          {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              onClick={() => onNavigate(id)}
-              className={cn(
-                'flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors',
-                page === id
-                  ? 'bg-emerald-700 text-white shadow-xs'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              )}
-            >
-              <Icon className="h-4 w-4 shrink-0" />
-              {label}
-            </button>
-          ))}
+        <nav className="flex-1 space-y-1 p-2 lg:p-2.5">
+          {NAV_ITEMS.map(({ id, label, shortLabel, icon: Icon }) => {
+            const active = page === id;
+            return (
+              <button
+                key={id}
+                onClick={() => onNavigate(id)}
+                title={label}
+                className={cn(
+                  'flex w-full cursor-pointer flex-col items-center justify-center gap-1 rounded-xl px-2 py-2.5 text-[11px] font-medium transition-all lg:flex-row lg:justify-start lg:gap-3 lg:px-3 lg:py-2.5 lg:text-sm',
+                  active
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                )}
+              >
+                <Icon className="h-5 w-5 shrink-0 lg:h-4 lg:w-4" />
+                <span className="lg:hidden">{shortLabel}</span>
+                <span className="hidden lg:inline">{label}</span>
+              </button>
+            );
+          })}
         </nav>
 
-        <div className="space-y-2 border-t border-slate-800 p-3 text-xs">
+        <div className="space-y-2 border-t border-slate-800 p-2 text-xs lg:p-3">
           {updateAvailable && (
             <Button
               size="sm"
               onClick={onInstallUpdate}
-              className="w-full bg-emerald-600 text-white hover:bg-emerald-500"
+              title={`อัปเดตเป็น v${updateAvailable}`}
+              className="w-full bg-emerald-600 px-2 text-white hover:bg-emerald-500"
             >
-              <Download className="h-3.5 w-3.5" />
-              อัปเดตเป็น v{updateAvailable}
+              <Download className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden lg:inline">อัปเดต v{updateAvailable}</span>
             </Button>
           )}
 
-          <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-800/80 px-2.5 py-2">
+          <button
+            onClick={onSyncNow}
+            disabled={syncing}
+            title="คลิกเพื่อซิงค์ทันที"
+            className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-slate-800/80 px-2 py-2 text-slate-300 transition-colors hover:bg-slate-800 disabled:opacity-50 lg:justify-between lg:px-2.5"
+          >
             <div className="flex min-w-0 items-center gap-1.5">
               {offline ? (
-                <CloudOff className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <CloudOff className="h-4 w-4 shrink-0 text-amber-400" />
               ) : (
-                <Cloud className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                <Cloud className="h-4 w-4 shrink-0 text-emerald-400" />
               )}
-              <span className="truncate text-slate-300">
+              <span className="hidden truncate lg:inline">
                 {syncing
                   ? 'กำลังซิงค์...'
                   : offline
-                  ? 'ออฟไลน์'
-                  : syncStatus?.pending
-                  ? `รอส่ง ${syncStatus.pending}`
-                  : 'ซิงค์แล้ว'}
+                    ? 'ออฟไลน์'
+                    : syncStatus?.pending
+                      ? `รอส่ง ${syncStatus.pending}`
+                      : 'ซิงค์แล้ว'}
               </span>
             </div>
-            <button
-              onClick={onSyncNow}
-              disabled={syncing}
-              title="ซิงค์ทันที"
-              className="cursor-pointer rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-white disabled:opacity-50"
-            >
-              <RefreshCw className={cn('h-3.5 w-3.5', syncing && 'animate-spin')} />
-            </button>
-          </div>
+            <RefreshCw className={cn('hidden h-3.5 w-3.5 text-slate-400 lg:block', syncing && 'animate-spin')} />
+          </button>
 
           {syncStatus?.license && syncStatus.license.state !== 'active' && (
             <Badge
               variant={syncStatus.license.read_only ? 'void' : 'warn'}
-              className="w-full justify-center"
+              className="hidden w-full justify-center lg:inline-flex"
             >
               {syncStatus.license.state === 'expiring'
                 ? `ใกล้หมดอายุ (${syncStatus.license.days_left} วัน)`
                 : syncStatus.license.state === 'grace'
-                ? `ผ่อนผันอีก ${syncStatus.license.grace_left} วัน`
-                : 'สิทธิ์หมดอายุ (ดูได้อย่างเดียว)'}
+                  ? `ผ่อนผันอีก ${syncStatus.license.grace_left} วัน`
+                  : 'สิทธิ์หมดอายุ (ดูได้อย่างเดียว)'}
             </Badge>
           )}
 
-          <div className="text-center text-[11px] text-slate-500">v{version} · by Thanawat</div>
+          <div className="hidden text-center text-[11px] text-slate-500 lg:block">
+            v{version} · by Thanawat
+          </div>
         </div>
       </aside>
 
       {/* Mobile Bottom Navigation Bar (< md) */}
-      <nav className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t border-slate-800 bg-slate-900 pb-[env(safe-area-inset-bottom)] text-slate-300 md:hidden">
-        {NAV_ITEMS.map(({ id, shortLabel, icon: Icon }) => (
-          <button
-            key={id}
-            onClick={() => onNavigate(id)}
-            className={cn(
-              'flex min-h-[56px] cursor-pointer flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors',
-              page === id ? 'text-emerald-400' : 'text-slate-400'
-            )}
-          >
-            <Icon className="h-5 w-5" />
-            <span>{shortLabel}</span>
-          </button>
-        ))}
+      <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden">
+        <div className="grid grid-cols-5 px-1 py-1">
+          {NAV_ITEMS.map(({ id, shortLabel, icon: Icon }) => {
+            const active = page === id;
+            return (
+              <button
+                key={id}
+                onClick={() => onNavigate(id)}
+                className={cn(
+                  'flex min-h-[52px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-medium transition-colors active:scale-95',
+                  active ? 'text-emerald-700' : 'text-slate-500'
+                )}
+              >
+                <div
+                  className={cn(
+                    'flex h-7 w-11 items-center justify-center rounded-full transition-colors',
+                    active && 'bg-emerald-100 text-emerald-700'
+                  )}
+                >
+                  <Icon className="h-[18px] w-[18px]" />
+                </div>
+                <span className={cn(active && 'font-semibold')}>{shortLabel}</span>
+              </button>
+            );
+          })}
+        </div>
       </nav>
     </>
   );

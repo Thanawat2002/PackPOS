@@ -3,7 +3,7 @@ import { Download, Pencil, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import {
@@ -95,42 +95,113 @@ export function ProductsPage({ products, readOnly, onRefresh }: ProductsPageProp
 
   return (
     <div className="space-y-4">
-      <Card>
-        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
-          <CardTitle>รายการสินค้าทั้งหมด ({list.length})</CardTitle>
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="ค้นหาสินค้า"
-              className="w-48"
-            />
-            <Button variant="outline" size="sm" onClick={handleExport}>
-              <Download className="h-3.5 w-3.5" />
-              CSV
-            </Button>
-            <Button
-              size="sm"
-              disabled={readOnly}
-              onClick={() =>
-                setEditing({
-                  name: '',
-                  size: '',
-                  unit: 'ใบ',
-                  price: 0,
-                  min_qty: 0,
-                  sort_order: 0,
-                  barcode: '',
-                })
-              }
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-lg font-bold text-slate-900">สินค้า ({list.length})</h1>
+          <p className="text-xs text-slate-500">จัดการรายการสินค้า ราคา และบาร์โค้ด</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="ค้นหาชื่อ / บาร์โค้ด"
+            className="h-10 flex-1 rounded-xl bg-white sm:w-56 sm:flex-none"
+          />
+          <Button variant="outline" size="sm" className="h-10 rounded-xl bg-white" onClick={handleExport}>
+            <Download className="h-4 w-4" />
+            CSV
+          </Button>
+          <Button
+            size="sm"
+            className="h-10 rounded-xl bg-emerald-600 px-3.5 text-white hover:bg-emerald-700"
+            disabled={readOnly}
+            onClick={() =>
+              setEditing({
+                name: '',
+                size: '',
+                unit: 'ใบ',
+                price: 0,
+                min_qty: 0,
+                sort_order: 0,
+                barcode: '',
+              })
+            }
+          >
+            <Plus className="h-4 w-4" />
+            เพิ่มสินค้า
+          </Button>
+        </div>
+      </div>
+
+      {/* Mobile Card List (< md) */}
+      <div className="space-y-2 md:hidden">
+        {list.map((p) => {
+          const out = p.stock_qty <= 0;
+          const low = !out && p.min_qty > 0 && p.stock_qty <= p.min_qty;
+          return (
+            <div
+              key={p.id}
+              className={`rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs ${!p.active ? 'opacity-60' : ''}`}
             >
-              <Plus className="h-4 w-4" />
-              เพิ่มสินค้า
-            </Button>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-900">
+                    {p.name}
+                    {p.size ? ` · ${p.size}` : ''}
+                  </div>
+                  {p.barcode && (
+                    <div className="mt-0.5 font-mono text-xs text-slate-400">{p.barcode}</div>
+                  )}
+                </div>
+                <Badge variant={p.active ? 'ok' : 'off'}>
+                  {p.active ? 'ใช้งาน' : 'ปิดขาย'}
+                </Badge>
+              </div>
+              <div className="mt-2.5 flex items-center justify-between border-t border-slate-100 pt-2.5">
+                <div className="flex items-baseline gap-3">
+                  <span className="text-base font-extrabold tabular-nums text-emerald-700">
+                    {money(p.price)} ฿
+                  </span>
+                  <Badge variant={out ? 'void' : low ? 'warn' : 'off'}>
+                    คงเหลือ {int(p.stock_qty)} {p.unit}
+                  </Badge>
+                </div>
+                <div className="flex items-center gap-1">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 rounded-lg"
+                    disabled={readOnly}
+                    onClick={() => setEditing({ ...p })}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    แก้
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 rounded-lg px-2 text-xs"
+                    disabled={readOnly}
+                    onClick={() => toggleActive(p)}
+                  >
+                    {p.active ? 'ปิด' : 'เปิด'}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+        {!list.length && (
+          <div className="rounded-2xl border border-slate-200 bg-white py-10 text-center text-sm text-slate-400">
+            ยังไม่มีสินค้า
           </div>
-        </CardHeader>
-        <CardContent>
+        )}
+      </div>
+
+      {/* Desktop Table (>= md) */}
+      <Card className="hidden overflow-hidden rounded-2xl border-slate-200 md:block">
+        <CardContent className="p-0">
           {list.length ? (
             <Table>
               <TableHeader>
@@ -155,9 +226,13 @@ export function ProductsPage({ products, readOnly, onRefresh }: ProductsPageProp
                       {p.barcode || '-'}
                     </TableCell>
                     <TableCell>{p.unit}</TableCell>
-                    <TableCell className="text-right">{money(p.price)}</TableCell>
-                    <TableCell className="text-right font-semibold">{int(p.stock_qty)}</TableCell>
-                    <TableCell className="text-right">{int(p.min_qty)}</TableCell>
+                    <TableCell className="text-right font-semibold tabular-nums">
+                      {money(p.price)}
+                    </TableCell>
+                    <TableCell className="text-right font-semibold tabular-nums">
+                      {int(p.stock_qty)}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">{int(p.min_qty)}</TableCell>
                     <TableCell>
                       <Badge variant={p.active ? 'ok' : 'off'}>
                         {p.active ? 'ใช้งาน' : 'ปิดขาย'}
@@ -187,7 +262,7 @@ export function ProductsPage({ products, readOnly, onRefresh }: ProductsPageProp
               </TableBody>
             </Table>
           ) : (
-            <div className="py-8 text-center text-sm text-muted-foreground">ยังไม่มีสินค้า</div>
+            <div className="py-10 text-center text-sm text-muted-foreground">ยังไม่มีสินค้า</div>
           )}
         </CardContent>
       </Card>

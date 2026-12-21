@@ -140,12 +140,74 @@ export function SalesPage({ api, shops, forcedShopId, ensureShops }: SalesPagePr
         </Button>
       </div>
 
-      <Card>
-        <CardContent className="pt-4">
-          <div className="mb-2 text-sm text-muted-foreground">
-            {int(list.length)} บิล · ยอดชำระแล้ว {money(paidTotal)} บาท
-            {truncated ? ' · แสดง 1,000 บิลล่าสุด ให้เลือกช่วงวันที่ให้แคบลง' : ''}
+      <div className="text-sm text-muted-foreground">
+        {int(list.length)} บิล · ยอดชำระแล้ว <b className="text-emerald-700">{money(paidTotal)} บาท</b>
+        {truncated ? ' · แสดง 1,000 บิลล่าสุด ให้เลือกช่วงวันที่ให้แคบลง' : ''}
+      </div>
+
+      {/* Mobile Receipt Cards (< md) */}
+      <div className="space-y-2 md:hidden">
+        {list.map((s) => (
+          <div
+            key={s.id}
+            onClick={() => toggleRow(s)}
+            className="cursor-pointer rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs active:scale-[0.99]"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-mono text-sm font-bold text-slate-900">#{s.receipt_no}</div>
+                <div className="text-xs text-slate-400">
+                  {(s.created_at || '').slice(0, 16)} · {shopName(s.shop_id)}
+                </div>
+              </div>
+              {s.status === 'VOID' ? (
+                <Badge variant="void">ยกเลิก</Badge>
+              ) : (
+                <Badge variant="ok">ชำระแล้ว</Badge>
+              )}
+            </div>
+            <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2">
+              <div className="text-xs text-slate-500">
+                {s.payment === 'CASH' ? 'เงินสด' : 'โอนเงิน'}
+                {s.staff ? ` · ${s.staff}` : ''}
+              </div>
+              <div className="text-base font-extrabold tabular-nums text-emerald-700">
+                {money(s.total)} ฿
+              </div>
+            </div>
+            {expanded[s.id] && (
+              <div className="mt-2.5 space-y-1 rounded-xl bg-slate-50 p-2.5 text-xs">
+                {expanded[s.id].map((item, idx) => (
+                  <div key={idx} className="flex justify-between gap-2">
+                    <span className="truncate">
+                      {item.name} {item.size} × {int(item.qty)} {item.unit}
+                    </span>
+                    <b className="shrink-0 tabular-nums">{money(item.subtotal)}</b>
+                  </div>
+                ))}
+                {Number(s.discount) > 0 && (
+                  <div className="text-slate-500">ส่วนลด -{money(s.discount)} บาท</div>
+                )}
+                {s.note && <div className="text-slate-500">หมายเหตุ: {s.note}</div>}
+                {s.status === 'VOID' && (
+                  <div className="text-red-700">
+                    ยกเลิกเมื่อ {s.voided_at || ''} · {s.void_reason || '-'}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
+        ))}
+        {!list.length && (
+          <div className="rounded-2xl border border-slate-200 bg-white py-10 text-center text-sm text-slate-400">
+            ไม่พบบิล
+          </div>
+        )}
+      </div>
+
+      {/* Desktop Table (>= md) */}
+      <Card className="hidden overflow-hidden rounded-2xl border-slate-200 md:block">
+        <CardContent className="p-0">
           {list.length ? (
             <Table>
               <TableHeader>

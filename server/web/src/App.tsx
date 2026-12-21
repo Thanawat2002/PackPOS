@@ -200,7 +200,7 @@ export default function App() {
             onSwitchStore={handleSwitchStore}
             onLogout={logout}
           />
-          <main className="mx-auto max-w-[1200px] p-3 sm:p-5">
+          <main className="mx-auto max-w-[1200px] p-3 pb-24 sm:p-5 md:pb-8">
             {page === 'overview' && (
               <OverviewPage
                 api={api}

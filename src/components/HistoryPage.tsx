@@ -127,55 +127,158 @@ export function HistoryPage({ settings, readOnly, onRefresh, onPreview }: Histor
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="w-auto" />
-        <span className="text-muted-foreground">–</span>
-        <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="w-auto" />
-        <Select value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="">ทุกสถานะ</option>
-          <option value="PAID">ชำระแล้ว</option>
-          <option value="VOID">ยกเลิก</option>
-        </Select>
-        <Input
-          type="search"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="เลขบิล / พนักงาน / หมายเหตุ"
-          className="w-52"
-        />
-        <div className="flex-1" />
-        <Button variant="outline" size="sm" onClick={() => handleDailySummary(true)}>
-          <FileText className="h-3.5 w-3.5" />
-          ใบสรุปยอด
-        </Button>
-        <Button variant="outline" size="sm" onClick={handleExport}>
-          <Download className="h-3.5 w-3.5" />
-          CSV
-        </Button>
-        <Button variant="outline" size="icon" onClick={load} title="โหลดใหม่">
-          <RefreshCw className="h-4 w-4" />
-        </Button>
+      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            type="date"
+            value={from}
+            onChange={(e) => setFrom(e.target.value)}
+            className="h-9 w-auto rounded-xl bg-white"
+          />
+          <span className="text-slate-400">–</span>
+          <Input
+            type="date"
+            value={to}
+            onChange={(e) => setTo(e.target.value)}
+            className="h-9 w-auto rounded-xl bg-white"
+          />
+          <Select
+            value={status}
+            onChange={(e) => setStatus(e.target.value)}
+            className="h-9 rounded-xl bg-white"
+          >
+            <option value="">ทุกสถานะ</option>
+            <option value="PAID">ชำระแล้ว</option>
+            <option value="VOID">ยกเลิก</option>
+          </Select>
+          <Input
+            type="search"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="เลขบิล / พนักงาน / หมายเหตุ"
+            className="h-9 flex-1 rounded-xl bg-white sm:w-52 sm:flex-none"
+          />
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-9 rounded-xl bg-white"
+            onClick={() => handleDailySummary(true)}
+          >
+            <FileText className="h-3.5 w-3.5" />
+            ใบสรุปยอด
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-9 rounded-xl bg-white"
+            onClick={handleExport}
+          >
+            <Download className="h-3.5 w-3.5" />
+            CSV
+          </Button>
+          <Button
+            variant="outline"
+            size="icon"
+            className="h-9 w-9 rounded-xl bg-white"
+            onClick={load}
+            title="โหลดใหม่"
+          >
+            <RefreshCw className="h-4 w-4" />
+          </Button>
+        </div>
       </div>
 
       {summary && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
           {[
-            ['ยอดขายสุทธิ', `${money(summary.total)} ฿`],
-            ['จำนวนบิล', int(summary.bills)],
-            ['เงินสด', `${money(summary.cash)} ฿`],
-            ['โอนเงิน', `${money(summary.transfer)} ฿`],
-            ['บิลยกเลิก', int(summary.voided)],
-          ].map(([l, v]) => (
-            <Card key={l} className="p-3.5">
-              <div className="text-xs text-muted-foreground">{l}</div>
-              <div className="mt-0.5 text-xl font-bold tabular-nums">{v}</div>
-            </Card>
+            ['ยอดขายสุทธิ', `${money(summary.total)} ฿`, true],
+            ['จำนวนบิล', int(summary.bills), false],
+            ['เงินสด', `${money(summary.cash)} ฿`, false],
+            ['โอนเงิน', `${money(summary.transfer)} ฿`, false],
+            ['บิลยกเลิก', int(summary.voided), false],
+          ].map(([l, v, highlight]) => (
+            <div
+              key={String(l)}
+              className={`rounded-2xl border p-3.5 shadow-2xs ${
+                highlight
+                  ? 'col-span-2 border-emerald-200 bg-emerald-50/70 sm:col-span-1'
+                  : 'border-slate-200 bg-white'
+              }`}
+            >
+              <div className="text-xs font-medium text-slate-500">{l}</div>
+              <div
+                className={`mt-0.5 text-xl font-extrabold tabular-nums ${
+                  highlight ? 'text-emerald-800' : 'text-slate-900'
+                }`}
+              >
+                {v}
+              </div>
+            </div>
           ))}
         </div>
       )}
 
-      <Card>
-        <CardContent className="pt-4">
+      {/* Mobile Receipt Cards (< md) */}
+      <div className="space-y-2 md:hidden">
+        {sales.map((s) => (
+          <div key={s.id} className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-mono text-sm font-bold text-slate-900">#{s.receipt_no}</div>
+                <div className="text-xs text-slate-400">
+                  {s.created_at.slice(0, 16)} · {s.payment === 'TRANSFER' ? 'โอนเงิน' : 'เงินสด'}
+                </div>
+              </div>
+              <Badge variant={s.status === 'VOID' ? 'void' : 'ok'}>
+                {s.status === 'VOID' ? 'ยกเลิก' : 'ชำระแล้ว'}
+              </Badge>
+            </div>
+            {s.items_text && (
+              <div className="mt-2 line-clamp-2 text-xs text-slate-600">{s.items_text}</div>
+            )}
+            <div className="mt-2.5 flex items-center justify-between border-t border-slate-100 pt-2.5">
+              <div className="text-base font-extrabold tabular-nums text-emerald-700">
+                {money(s.total)} ฿
+              </div>
+              <div className="flex items-center gap-1">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 rounded-lg px-2.5 text-xs"
+                  onClick={() => openReceipt(s.id, true)}
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  ดูใบเสร็จ
+                </Button>
+                {s.status === 'PAID' && !readOnly && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 rounded-lg text-red-600 hover:bg-red-50"
+                    onClick={() => {
+                      setVoidTarget(s);
+                      setVoidReason('');
+                    }}
+                  >
+                    <Ban className="h-4 w-4" />
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+        ))}
+        {!sales.length && (
+          <div className="rounded-2xl border border-slate-200 bg-white py-10 text-center text-sm text-slate-400">
+            ไม่พบบิลในช่วงนี้
+          </div>
+        )}
+      </div>
+
+      {/* Desktop Table (>= md) */}
+      <Card className="hidden overflow-hidden rounded-2xl border-slate-200 md:block">
+        <CardContent className="p-0">
           {sales.length ? (
             <Table>
               <TableHeader>
@@ -198,7 +301,9 @@ export function HistoryPage({ settings, readOnly, onRefresh, onPreview }: Histor
                       {s.items_text || '-'}
                     </TableCell>
                     <TableCell>{s.payment === 'TRANSFER' ? 'โอน' : 'เงินสด'}</TableCell>
-                    <TableCell className="text-right font-semibold">{money(s.total)}</TableCell>
+                    <TableCell className="text-right font-semibold tabular-nums">
+                      {money(s.total)}
+                    </TableCell>
                     <TableCell>
                       <Badge variant={s.status === 'VOID' ? 'void' : 'ok'}>
                         {s.status === 'VOID' ? 'ยกเลิก' : 'ชำระแล้ว'}
@@ -243,7 +348,7 @@ export function HistoryPage({ settings, readOnly, onRefresh, onPreview }: Histor
               </TableBody>
             </Table>
           ) : (
-            <div className="py-8 text-center text-sm text-muted-foreground">ไม่พบบิลในช่วงนี้</div>
+            <div className="py-10 text-center text-sm text-muted-foreground">ไม่พบบิลในช่วงนี้</div>
           )}
         </CardContent>
       </Card>

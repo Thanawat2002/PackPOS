@@ -133,7 +133,7 @@ export default function App() {
   const readOnly = Boolean(syncStatus?.license?.read_only);
 
   return (
-    <div className="flex min-h-screen flex-col bg-background md:flex-row">
+    <div className="flex h-dvh flex-col overflow-hidden bg-background md:flex-row">
       <Sidebar
         page={page}
         onNavigate={setPage}
@@ -144,7 +144,7 @@ export default function App() {
         onInstallUpdate={installUpdate}
       />
 
-      <main className="min-w-0 flex-1 overflow-y-auto p-3 pb-20 sm:p-4 md:pb-4">
+      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto p-3 pb-24 sm:p-4 md:pb-4">
         {page === 'pos' && (
           <PosPage
             products={products}

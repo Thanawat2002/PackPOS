@@ -225,12 +225,27 @@ export function OverviewPage({ api, shops, forcedShopId, onShopsChange }: Overvi
       </div>
 
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5 sm:gap-3">
-        {kpis.map(([l, v, s]) => (
-          <Card key={l} className="p-3.5 sm:p-4">
-            <div className="text-xs font-medium text-slate-600">{l}</div>
-            <div className="mt-0.5 text-xl font-bold tabular-nums sm:text-2xl">{v}</div>
+        {kpis.map(([l, v, s], idx) => (
+          <div
+            key={l}
+            className={cn(
+              'rounded-2xl border p-3.5 shadow-2xs sm:p-4',
+              idx === 0
+                ? 'col-span-2 border-emerald-200 bg-emerald-50/70 sm:col-span-1'
+                : 'border-slate-200 bg-white'
+            )}
+          >
+            <div className="text-xs font-medium text-slate-500">{l}</div>
+            <div
+              className={cn(
+                'mt-0.5 text-xl font-extrabold tabular-nums sm:text-2xl',
+                idx === 0 ? 'text-emerald-800' : 'text-slate-900'
+              )}
+            >
+              {v}
+            </div>
             {s && <div className="mt-0.5 text-xs text-muted-foreground">{s}</div>}
-          </Card>
+          </div>
         ))}
       </div>
 
@@ -284,56 +299,92 @@ export function OverviewPage({ api, shops, forcedShopId, onShopsChange }: Overvi
         </Card>
       </div>
 
-      <Card>
+      <Card className="rounded-2xl border-slate-200">
         <CardHeader>
           <CardTitle>แยกตามสาขา</CardTitle>
         </CardHeader>
         <CardContent>
           {perShop.length ? (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>สาขา</TableHead>
-                  <TableHead className="text-right">บิล</TableHead>
-                  <TableHead className="text-right">ยอดขาย</TableHead>
-                  <TableHead className="text-right">เงินสด</TableHead>
-                  <TableHead className="text-right">โอน</TableHead>
-                  <TableHead className="text-right">ยกเลิก</TableHead>
-                  <TableHead>sync ล่าสุด</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
+            <>
+              {/* Mobile Shop Cards (< md) */}
+              <div className="space-y-2 md:hidden">
                 {perShop.map((p) => (
-                  <TableRow key={p.s.id}>
-                    <TableCell>
-                      {p.s.name} <span className="text-muted-foreground">{p.s.code}</span>
-                    </TableCell>
-                    <TableCell className="text-right">{int(p.bills)}</TableCell>
-                    <TableCell className="text-right">{money(p.total)}</TableCell>
-                    <TableCell className="text-right">{money(p.cash)}</TableCell>
-                    <TableCell className="text-right">{money(p.transfer)}</TableCell>
-                    <TableCell className="text-right">{int(p.voided)}</TableCell>
-                    <TableCell>
+                  <div
+                    key={p.s.id}
+                    className="rounded-xl border border-slate-200 bg-slate-50/50 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-semibold text-slate-900">
+                        {p.s.name}{' '}
+                        <span className="text-xs font-normal text-slate-400">{p.s.code}</span>
+                      </div>
                       <RelTimeBadge iso={p.s.last_seen} />
-                    </TableCell>
-                  </TableRow>
+                    </div>
+                    <div className="mt-2 flex items-baseline justify-between">
+                      <span className="text-lg font-extrabold tabular-nums text-emerald-700">
+                        {money(p.total)} ฿
+                      </span>
+                      <span className="text-xs text-slate-500">{int(p.bills)} บิล</span>
+                    </div>
+                    <div className="mt-1 flex gap-3 text-xs text-slate-500">
+                      <span>เงินสด {money(p.cash)}</span>
+                      <span>โอน {money(p.transfer)}</span>
+                      {p.voided > 0 && <span className="text-red-600">ยกเลิก {int(p.voided)}</span>}
+                    </div>
+                  </div>
                 ))}
-                {perShop.length > 1 && (
-                  <TableRow className="border-t-2 border-slate-300 font-bold">
-                    <TableCell>รวม</TableCell>
-                    <TableCell className="text-right">{int(bills)}</TableCell>
-                    <TableCell className="text-right">{money(total)}</TableCell>
-                    <TableCell className="text-right">{money(cash)}</TableCell>
-                    <TableCell className="text-right">{money(transfer)}</TableCell>
-                    <TableCell className="text-right">{int(voided)}</TableCell>
-                    <TableCell />
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
+              </div>
+
+              {/* Desktop Table (>= md) */}
+              <div className="hidden md:block">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>สาขา</TableHead>
+                      <TableHead className="text-right">บิล</TableHead>
+                      <TableHead className="text-right">ยอดขาย</TableHead>
+                      <TableHead className="text-right">เงินสด</TableHead>
+                      <TableHead className="text-right">โอน</TableHead>
+                      <TableHead className="text-right">ยกเลิก</TableHead>
+                      <TableHead>sync ล่าสุด</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {perShop.map((p) => (
+                      <TableRow key={p.s.id}>
+                        <TableCell>
+                          {p.s.name} <span className="text-muted-foreground">{p.s.code}</span>
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">{int(p.bills)}</TableCell>
+                        <TableCell className="text-right font-semibold tabular-nums">
+                          {money(p.total)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">{money(p.cash)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{money(p.transfer)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{int(p.voided)}</TableCell>
+                        <TableCell>
+                          <RelTimeBadge iso={p.s.last_seen} />
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                    {perShop.length > 1 && (
+                      <TableRow className="border-t-2 border-slate-300 font-bold">
+                        <TableCell>รวม</TableCell>
+                        <TableCell className="text-right tabular-nums">{int(bills)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{money(total)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{money(cash)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{money(transfer)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{int(voided)}</TableCell>
+                        <TableCell />
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            </>
           ) : (
             <div className="py-6 text-center text-sm text-muted-foreground">
-              ยังไม่มีสาขา ไปที่แท็บ "สาขา" เพื่อสร้าง
+              ยังไม่มีสาขา ไปที่แท็บ &quot;สาขา&quot; เพื่อสร้าง
             </div>
           )}
         </CardContent>

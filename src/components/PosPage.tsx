@@ -1,9 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Barcode, Eye, Maximize2, Minus, Plus, Printer, QrCode, Search, Trash2 } from 'lucide-react';
+import {
+  Banknote,
+  Barcode,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Eye,
+  Maximize2,
+  Minus,
+  Plus,
+  Printer,
+  QrCode,
+  Search,
+  ShoppingBag,
+  SlidersHorizontal,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { toast } from 'sonner';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -24,6 +39,8 @@ interface PosPageProps {
   onPreview: (preview: { title: string; html: string }) => void;
 }
 
+type StockFilter = 'all' | 'in' | 'low';
+
 export function PosPage({
   products,
   staffList,
@@ -33,6 +50,7 @@ export function PosPage({
   onPreview,
 }: PosPageProps) {
   const [search, setSearch] = useState('');
+  const [stockFilter, setStockFilter] = useState<StockFilter>('all');
   const [cart, setCart] = useState<Record<string, number>>({});
   const [discount, setDiscount] = useState('');
   const [note, setNote] = useState('');
@@ -40,6 +58,8 @@ export function PosPage({
   const [paid, setPaid] = useState('');
   const [staff, setStaff] = useState('');
   const [autoPrint, setAutoPrint] = useState(true);
+  const [showExtras, setShowExtras] = useState(false);
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [lastSale, setLastSale] = useState<Sale | null>(null);
   const [qrUrl, setQrUrl] = useState<string | null>(null);
@@ -53,13 +73,16 @@ export function PosPage({
   const activeProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return products
-      .filter(
-        (p) =>
-          p.active === 1 &&
-          (!q || `${p.name} ${p.size} ${p.barcode}`.toLowerCase().includes(q))
-      )
+      .filter((p) => {
+        if (p.active !== 1) return false;
+        if (stockFilter === 'in' && p.stock_qty <= 0) return false;
+        if (stockFilter === 'low' && !(p.stock_qty > 0 && p.min_qty > 0 && p.stock_qty <= p.min_qty)) {
+          return false;
+        }
+        return !q || `${p.name} ${p.size} ${p.barcode}`.toLowerCase().includes(q);
+      })
       .sort(sortProducts);
-  }, [products, search]);
+  }, [products, search, stockFilter]);
 
   const cartLines = useMemo(() => {
     return Object.entries(cart)
@@ -72,6 +95,7 @@ export function PosPage({
       .filter(Boolean) as { p: Product; qty: number; subtotal: number }[];
   }, [cart, products]);
 
+  const totalItems = cartLines.reduce((s, l) => s + l.qty, 0);
   const subtotal = r2(cartLines.reduce((s, l) => s + l.subtotal, 0));
   const discVal = r2(Math.max(0, Number(discount) || 0));
   const afterDisc = r2(Math.max(0, subtotal - discVal));
@@ -79,6 +103,13 @@ export function PosPage({
   const total = r2(afterDisc + vatAdded);
   const paidNum = payment === 'CASH' ? Number(paid) || 0 : total;
   const change = r2(paidNum - total);
+
+  // ปิด Mobile Cart Sheet อัตโนมัติถ้าตะกร้าว่าง
+  useEffect(() => {
+    if (!cartLines.length && mobileCartOpen) {
+      setMobileCartOpen(false);
+    }
+  }, [cartLines.length, mobileCartOpen]);
 
   // สร้าง Dynamic PromptPay QR อัตโนมัติเมื่อเลือก "โอนเงิน" และมียอด > 0
   useEffect(() => {
@@ -172,6 +203,7 @@ export function PosPage({
       setDiscount('');
       setNote('');
       setPaid('');
+      setMobileCartOpen(false);
       toast.success(`บันทึกบิล #${created.receipt_no} แล้ว`);
       onRefresh();
       if (autoPrint) {
@@ -187,7 +219,20 @@ export function PosPage({
     } finally {
       setBusy(false);
     }
-  }, [cartLines, discVal, subtotal, payment, paidNum, total, note, staff, onRefresh, autoPrint, settings]);
+  }, [
+    cartLines,
+    discVal,
+    subtotal,
+    payment,
+    paidNum,
+    total,
+    note,
+    staff,
+    onRefresh,
+    autoPrint,
+    settings,
+    onPreview,
+  ]);
 
   // คีย์ลัดหน้าร้าน + จับสัญญาณเครื่องสแกนบาร์โค้ดอัตโนมัติ (USB / Bluetooth HID)
   useEffect(() => {
@@ -223,7 +268,10 @@ export function PosPage({
         return;
       }
       if (e.key === 'Escape') {
-        if (search) {
+        if (mobileCartOpen) {
+          e.preventDefault();
+          setMobileCartOpen(false);
+        } else if (search) {
           e.preventDefault();
           setSearch('');
         } else if (!inInput && cartLines.length > 0) {
@@ -233,7 +281,6 @@ export function PosPage({
         return;
       }
 
-      // ถ้าไม่ได้พิมพ์อยู่ในช่อง input → จับข้อความที่เครื่องสแกนบาร์โค้ดส่งมาเร็วๆ (< 80ms)
       if (!inInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const now = Date.now();
         if (e.key === 'Enter') {
@@ -256,106 +303,523 @@ export function PosPage({
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [busy, readOnly, cartLines.length, search, handleCheckout, handleBarcodeLookup]);
+  }, [busy, readOnly, cartLines.length, search, mobileCartOpen, handleCheckout, handleBarcodeLookup]);
 
-  return (
-    <div className="grid grid-cols-1 gap-4 lg:h-[calc(100vh-2rem)] lg:grid-cols-12">
-      {/* Left: Product Grid */}
-      <div className="flex min-h-0 flex-col gap-3 lg:col-span-7 xl:col-span-8">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-          <Input
-            ref={searchRef}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && search.trim()) {
-                e.preventDefault();
-                if (handleBarcodeLookup(search)) {
-                  setSearch('');
-                } else if (activeProducts.length === 1) {
-                  addToCart(activeProducts[0]);
-                  setSearch('');
-                } else {
-                  toast.error(`ไม่พบสินค้า "${search.trim()}"`);
-                }
-              }
-            }}
-            placeholder="ค้นหาสินค้า / ยิงบาร์โค้ด แล้วกด Enter (F2)"
-            className="pl-9 pr-9"
-          />
-          <Barcode className="pointer-events-none absolute right-3 top-2.5 h-4 w-4 text-muted-foreground/70" />
+  const hasExtras = discVal > 0 || Boolean(note.trim()) || Boolean(staff);
+
+  const renderCartContent = (isMobileSheet: boolean) => (
+    <div className="flex h-full min-h-0 flex-col">
+      {/* Cart Header */}
+      <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3">
+        <div className="flex items-center gap-2">
+          <ShoppingBag className="h-4 w-4 text-emerald-700" />
+          <h2 className="text-base font-bold text-slate-900">ตะกร้าสินค้า</h2>
+          {totalItems > 0 && (
+            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-800">
+              {totalItems} ชิ้น
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1">
+          {cartLines.length > 0 && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 px-2 text-xs text-slate-500 hover:text-red-600"
+              onClick={() => setCart({})}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              ล้าง
+            </Button>
+          )}
+          {isMobileSheet && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              onClick={() => setMobileCartOpen(false)}
+            >
+              <X className="h-5 w-5" />
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Cart Items List — generous scrollable area */}
+      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-2.5">
+        {cartLines.map(({ p, qty, subtotal: lineSub }) => (
+          <div
+            key={p.id}
+            className="flex items-center gap-2.5 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-semibold text-slate-900">
+                {p.name}
+                {p.size ? ` · ${p.size}` : ''}
+              </div>
+              <div className="text-xs text-slate-500">
+                {money(p.price)} ฿ / {p.unit}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setQty(p, qty - 1)}
+                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 active:scale-95"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="w-7 text-center text-sm font-bold tabular-nums">{qty}</span>
+              <button
+                type="button"
+                onClick={() => setQty(p, qty + 1)}
+                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 active:scale-95"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="w-18 text-right text-sm font-bold tabular-nums text-slate-900">
+              {money(lineSub)}
+            </div>
+          </div>
+        ))}
+
+        {!cartLines.length && (
+          <div className="flex h-full min-h-[160px] flex-col items-center justify-center gap-2 text-center text-slate-400">
+            <ShoppingBag className="h-10 w-10 stroke-[1.5] opacity-40" />
+            <div className="text-sm font-medium">ยังไม่มีสินค้าในตะกร้า</div>
+            <div className="text-xs">แตะที่สินค้าด้านซ้าย หรือยิงบาร์โค้ดเพื่อเพิ่ม</div>
+          </div>
+        )}
+      </div>
+
+      {/* Collapsible Extras (Discount / Note / Staff) */}
+      <div className="shrink-0 border-t border-slate-200 bg-slate-50/60 px-3 py-2">
+        <button
+          type="button"
+          onClick={() => setShowExtras((v) => !v)}
+          className="flex w-full cursor-pointer items-center justify-between text-xs font-medium text-slate-600 hover:text-slate-900"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            ส่วนลด / หมายเหตุ{staffList.length > 0 ? ' / พนักงาน' : ''}
+            {hasExtras && (
+              <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                {discVal > 0 ? `ลด ${money(discVal)}฿` : 'กำหนดแล้ว'}
+              </span>
+            )}
+          </span>
+          {showExtras ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+        </button>
+
+        {showExtras && (
+          <div className="mt-2 space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              <Input
+                type="number"
+                min={0}
+                step="0.01"
+                value={discount}
+                onChange={(e) => setDiscount(e.target.value)}
+                placeholder="ส่วนลด (฿)"
+                className="h-9 bg-white text-sm"
+              />
+              <Input
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="หมายเหตุบิล"
+                className="h-9 bg-white text-sm"
+              />
+            </div>
+            {staffList.length > 0 && (
+              <Select
+                value={staff}
+                onChange={(e) => setStaff(e.target.value)}
+                className="h-9 w-full bg-white text-sm"
+              >
+                <option value="">-- พนักงาน (ไม่ระบุ) --</option>
+                {staffList.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Payment Footer */}
+      <div className="shrink-0 space-y-2.5 border-t border-slate-200 bg-white px-3.5 py-3">
+        {/* Total Banner */}
+        <div className="flex items-center justify-between rounded-xl bg-slate-900 px-3.5 py-2.5 text-white">
+          <div>
+            <div className="text-xs text-slate-400">ยอดสุทธิ</div>
+            {(discVal > 0 || vatAdded > 0) && (
+              <div className="text-[11px] text-slate-400">
+                {discVal > 0 && `ลด -${money(discVal)} `}
+                {vatAdded > 0 && `VAT +${money(vatAdded)}`}
+              </div>
+            )}
+          </div>
+          <div className="text-2xl font-bold tabular-nums text-emerald-400">
+            {money(total)} <span className="text-sm font-medium text-emerald-300">฿</span>
+          </div>
         </div>
 
-        <div className="grid flex-1 auto-rows-max grid-cols-2 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-3 xl:grid-cols-4">
+        {/* Payment Method Segmented Toggle */}
+        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
+          <button
+            type="button"
+            onClick={() => setPayment('CASH')}
+            className={cn(
+              'flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg text-sm font-semibold transition-all',
+              payment === 'CASH'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-500 hover:text-slate-900'
+            )}
+          >
+            <Banknote className="h-4 w-4 text-emerald-600" />
+            เงินสด
+          </button>
+          <button
+            type="button"
+            onClick={() => setPayment('TRANSFER')}
+            className={cn(
+              'flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg text-sm font-semibold transition-all',
+              payment === 'TRANSFER'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-500 hover:text-slate-900'
+            )}
+          >
+            <QrCode className="h-4 w-4 text-blue-600" />
+            โอนเงิน / QR
+          </button>
+        </div>
+
+        {/* Cash Input + Quick Cash Chips */}
+        {payment === 'CASH' && (
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2">
+              <Input
+                ref={paidRef}
+                type="number"
+                inputMode="decimal"
+                min={0}
+                step="0.01"
+                value={paid}
+                onChange={(e) => setPaid(e.target.value)}
+                placeholder="รับเงินมา (฿)"
+                className="h-10 flex-1 text-base font-bold tabular-nums"
+              />
+              {paidNum >= total && total > 0 && (
+                <div className="shrink-0 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-right">
+                  <div className="text-[10px] leading-none text-emerald-700">เงินทอน</div>
+                  <div className="text-sm font-bold tabular-nums text-emerald-800">
+                    {money(change)} ฿
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPaid(String(total))}
+                className="h-8 cursor-pointer rounded-lg border border-emerald-200 bg-emerald-50 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 active:scale-95"
+              >
+                พอดี
+              </button>
+              {[100, 500, 1000].map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setPaid(String(v))}
+                  className="h-8 cursor-pointer rounded-lg border border-slate-200 bg-white text-xs font-semibold tabular-nums text-slate-700 hover:bg-slate-100 active:scale-95"
+                >
+                  {v}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* PromptPay QR Strip */}
+        {payment === 'TRANSFER' && total > 0 && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5">
+            {qrUrl ? (
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setQrOpen(true)}
+                  className="shrink-0 cursor-pointer rounded-lg border border-emerald-200 bg-white p-1 transition-transform hover:scale-105"
+                  title="คลิกเพื่อขยาย QR"
+                >
+                  <img src={qrUrl} alt="PromptPay QR" className="h-16 w-16" />
+                </button>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-emerald-800">
+                    พร้อมเพย์ล็อกยอด {money(total)} ฿
+                  </div>
+                  <div className="truncate font-mono text-[11px] text-slate-600">
+                    {formatPromptPayId(settings.promptpay_id)}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="mt-1.5 h-7 bg-white px-2.5 text-xs"
+                    onClick={() => setQrOpen(true)}
+                  >
+                    <Maximize2 className="h-3 w-3" />
+                    ขยายให้ลูกค้าสแกน
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="text-xs text-slate-600">
+                ตั้งค่า <b>รหัสพร้อมเพย์</b> ในเมนู "ตั้งค่า" เพื่อแสดง QR ล็อกยอดโอนอัตโนมัติ
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Checkout CTA */}
+        <Button
+          className="h-12 w-full rounded-xl bg-emerald-600 text-base font-bold text-white shadow-sm hover:bg-emerald-700 active:scale-[0.99]"
+          disabled={!cartLines.length || busy || readOnly}
+          onClick={handleCheckout}
+        >
+          {busy
+            ? 'กำลังบันทึก...'
+            : cartLines.length
+              ? `ชำระเงิน · ${money(total)} ฿`
+              : 'เลือกสินค้าเพื่อเริ่มขาย'}
+        </Button>
+
+        {/* Auto-print + Last Sale Reprint */}
+        <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+          <label className="inline-flex cursor-pointer items-center gap-1.5">
+            <Checkbox checked={autoPrint} onCheckedChange={(v) => setAutoPrint(Boolean(v))} />
+            <span>พิมพ์สลิปอัตโนมัติ</span>
+          </label>
+          {lastSale && (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() =>
+                  onPreview({
+                    title: `ใบเสร็จ #${lastSale.receipt_no}`,
+                    html: buildReceipt(lastSale, settings, true),
+                  })
+                }
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <Eye className="h-3 w-3" />#{lastSale.receipt_no}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  api
+                    .printHtml(
+                      buildReceipt(lastSale, settings, true),
+                      `ใบเสร็จ #${lastSale.receipt_no}`
+                    )
+                    .catch(() => {})
+                }
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 hover:bg-slate-100 hover:text-slate-900"
+                title="พิมพ์ซ้ำ"
+              >
+                <Printer className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-3 lg:flex-row lg:gap-4">
+      {/* Left: Product Catalog */}
+      <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+        {/* Search & Filter Row */}
+        <div className="flex shrink-0 flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Input
+              ref={searchRef}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && search.trim()) {
+                  e.preventDefault();
+                  if (handleBarcodeLookup(search)) {
+                    setSearch('');
+                  } else if (activeProducts.length === 1) {
+                    addToCart(activeProducts[0]);
+                    setSearch('');
+                  } else {
+                    toast.error(`ไม่พบสินค้า "${search.trim()}"`);
+                  }
+                }
+              }}
+              placeholder="ค้นหาสินค้า / ยิงบาร์โค้ด (F2)"
+              className="h-11 rounded-xl border-slate-200 bg-white pl-10 pr-10 text-sm shadow-2xs"
+            />
+            {search ? (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="absolute right-3 top-1/2 -translate-y-1/2 cursor-pointer text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            ) : (
+              <Barcode className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {(
+              [
+                ['all', 'ทั้งหมด'],
+                ['in', 'พร้อมขาย'],
+                ['low', 'ใกล้หมด'],
+              ] as [StockFilter, string][]
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setStockFilter(id)}
+                className={cn(
+                  'h-9 cursor-pointer rounded-xl px-3 text-xs font-semibold transition-colors',
+                  stockFilter === id
+                    ? 'bg-slate-900 text-white'
+                    : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Product Grid */}
+        <div
+          className={cn(
+            'grid min-h-0 flex-1 auto-rows-max grid-cols-2 gap-2.5 overflow-y-auto pr-0.5 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5',
+            cartLines.length > 0 && 'pb-20 lg:pb-0'
+          )}
+        >
           {activeProducts.map((p) => {
             const inCart = cart[p.id] || 0;
             const out = p.stock_qty <= 0;
             const low = !out && p.min_qty > 0 && p.stock_qty <= p.min_qty;
             return (
-              <button
+              <div
                 key={p.id}
-                onClick={() => addToCart(p)}
-                disabled={out}
+                onClick={() => !out && addToCart(p)}
+                role="button"
+                tabIndex={out ? -1 : 0}
+                onKeyDown={(e) => {
+                  if (!out && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    addToCart(p);
+                  }
+                }}
                 className={cn(
-                  'relative flex cursor-pointer flex-col justify-between rounded-xl border bg-card p-3 text-left shadow-xs transition-all hover:border-emerald-600 hover:shadow-sm disabled:cursor-not-allowed disabled:opacity-45',
-                  inCart > 0 && 'border-emerald-600 ring-1 ring-emerald-600/30'
+                  'group relative flex min-h-[112px] select-none flex-col justify-between rounded-2xl border bg-white p-3 text-left shadow-2xs transition-all',
+                  out
+                    ? 'cursor-not-allowed border-slate-200/70 opacity-45'
+                    : 'cursor-pointer border-slate-200/90 hover:border-emerald-500 hover:shadow-sm active:scale-[0.97]',
+                  inCart > 0 && 'border-emerald-600 bg-emerald-50/30 ring-1 ring-emerald-600/25'
                 )}
               >
                 {inCart > 0 && (
-                  <span className="absolute right-2 top-2 rounded-full bg-emerald-700 px-2 py-0.5 text-xs font-bold text-white">
-                    {inCart}
-                  </span>
-                )}
-                <div>
-                  <div className="pr-7 font-semibold leading-snug text-foreground">{p.name}</div>
-                  {p.size && <div className="text-xs text-muted-foreground">เบอร์ {p.size}</div>}
-                </div>
-                <div className="mt-3 flex items-end justify-between gap-1">
-                  <div className="text-base font-bold tabular-nums text-emerald-700">
-                    {money(p.price)} ฿
+                  <div
+                    className="absolute right-2 top-2 flex items-center gap-1"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setQty(p, inCart - 1)}
+                      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full bg-white text-emerald-700 shadow-xs ring-1 ring-emerald-200 hover:bg-emerald-50 active:scale-90"
+                      aria-label="ลดจำนวน"
+                    >
+                      <Minus className="h-3 w-3" />
+                    </button>
+                    <span className="flex h-6 min-w-6 items-center justify-center rounded-full bg-emerald-600 px-1.5 text-xs font-bold tabular-nums text-white shadow-xs">
+                      {inCart}
+                    </span>
                   </div>
-                  <Badge variant={out ? 'void' : low ? 'warn' : 'off'}>
-                    {int(p.stock_qty)} {p.unit}
-                  </Badge>
+                )}
+
+                <div className={cn(inCart > 0 && 'pr-14')}>
+                  <div className="line-clamp-2 text-[15px] font-semibold leading-snug text-slate-900">
+                    {p.name}
+                  </div>
+                  {p.size && <div className="mt-0.5 text-xs text-slate-500">เบอร์ {p.size}</div>}
                 </div>
-              </button>
+
+                <div className="mt-3 flex items-end justify-between gap-1">
+                  <div className="text-base font-extrabold tabular-nums text-emerald-700">
+                    {money(p.price)}
+                    <span className="ml-0.5 text-xs font-medium">฿</span>
+                  </div>
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums',
+                      out
+                        ? 'bg-red-100 text-red-700'
+                        : low
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-slate-100 text-slate-600'
+                    )}
+                  >
+                    {int(p.stock_qty)} {p.unit}
+                  </span>
+                </div>
+              </div>
             );
           })}
+
           {!activeProducts.length && (
-            <div className="col-span-full py-12 text-center text-sm text-muted-foreground">
-              ไม่พบสินค้า — ไปที่เมนู "สินค้า" เพื่อเพิ่มรายการ
+            <div className="col-span-full py-16 text-center text-sm text-slate-400">
+              ไม่พบสินค้า — ไปที่เมนู &quot;สินค้า&quot; เพื่อเพิ่มรายการ
             </div>
           )}
         </div>
 
-        <div className="hidden flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-muted-foreground md:flex">
+        {/* Desktop Keyboard Shortcuts Bar */}
+        <div className="hidden shrink-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-slate-200/80 bg-white px-3 py-1.5 text-[11px] text-slate-500 lg:flex">
           <span>
-            <kbd className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground">
+            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold text-slate-700">
               F2
             </kbd>{' '}
-            ค้นหา / ยิงบาร์โค้ด
+            ค้นหา/บาร์โค้ด
           </span>
           <span>
-            <kbd className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground">
+            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold text-slate-700">
               F4
             </kbd>{' '}
             เงินสด/โอน
           </span>
           <span>
-            <kbd className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground">
+            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold text-slate-700">
               F8
             </kbd>{' '}
             ช่องรับเงิน
           </span>
           <span>
-            <kbd className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground">
+            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold text-slate-700">
               F9
             </kbd>{' '}
             ชำระเงิน
           </span>
           <span>
-            <kbd className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground">
+            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold text-slate-700">
               Esc
             </kbd>{' '}
             ล้าง
@@ -363,260 +827,44 @@ export function PosPage({
         </div>
       </div>
 
-      {/* Right: Cart & Payment */}
-      <Card className="flex min-h-0 flex-col p-4 lg:col-span-5 xl:col-span-4">
-        <div className="flex items-center justify-between border-b border-border pb-2.5">
-          <h2 className="text-base font-bold">ตะกร้าสินค้า</h2>
-          {cartLines.length > 0 && (
-            <Button variant="ghost" size="sm" onClick={() => setCart({})}>
-              <Trash2 className="h-3.5 w-3.5" />
-              ล้าง
-            </Button>
-          )}
-        </div>
+      {/* Desktop Right Cart Panel (>= lg) */}
+      <div className="hidden h-full min-h-0 w-[360px] shrink-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs lg:flex xl:w-[390px]">
+        {renderCartContent(false)}
+      </div>
 
-        <div className="my-2.5 flex-1 space-y-2 overflow-y-auto pr-1">
-          {cartLines.map(({ p, qty, subtotal: lineSub }) => (
-            <div
-              key={p.id}
-              className="flex items-center justify-between gap-2 rounded-lg border border-border bg-secondary/60 px-2.5 py-2"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-medium">
-                  {p.name} {p.size}
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  {money(p.price)} ฿ / {p.unit}
-                </div>
-              </div>
-              <div className="flex items-center gap-1">
-                <Button
-                  variant="outline"
-                  size="icon"
-                  className="h-7 w-7"
-                  onClick={() => setQty(p, qty - 1)}
-                >
-                  <Minus className="h-3 w-3" />
-                </Button>
-                <span className="w-7 text-center text-sm font-semibold tabular-nums">{qty}</span>
-                <Button
-                  variant="outline"
-                  size="icon"
-                  className="h-7 w-7"
-                  onClick={() => setQty(p, qty + 1)}
-                >
-                  <Plus className="h-3 w-3" />
-                </Button>
-              </div>
-              <div className="w-20 text-right text-sm font-semibold tabular-nums">
-                {money(lineSub)}
-              </div>
-            </div>
-          ))}
-          {!cartLines.length && (
-            <div className="py-10 text-center text-sm text-muted-foreground">
-              คลิกสินค้าด้านซ้ายเพื่อเพิ่มลงตะกร้า
-            </div>
-          )}
-        </div>
-
-        <div className="space-y-2.5 border-t border-border pt-3 text-sm">
-          <div className="grid grid-cols-2 gap-2">
-            <Input
-              type="number"
-              min={0}
-              step="0.01"
-              value={discount}
-              onChange={(e) => setDiscount(e.target.value)}
-              placeholder="ส่วนลด (฿)"
-            />
-            <Input
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="หมายเหตุบิล"
-            />
-          </div>
-
-          {staffList.length > 0 && (
-            <Select value={staff} onChange={(e) => setStaff(e.target.value)} className="w-full">
-              <option value="">-- พนักงาน (ไม่ระบุ) --</option>
-              {staffList.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </Select>
-          )}
-
-          <div className="rounded-lg bg-slate-900 p-3 text-white">
-            {vatAdded > 0 && (
-              <div className="mb-1 flex justify-between text-xs text-slate-300">
-                <span>VAT 7%</span>
-                <span>+{money(vatAdded)} ฿</span>
-              </div>
-            )}
-            <div className="flex items-baseline justify-between">
-              <span className="text-sm text-slate-300">ยอดสุทธิ</span>
-              <span className="text-2xl font-bold tabular-nums text-emerald-400">
+      {/* Mobile Floating Cart Bar (< lg) */}
+      {cartLines.length > 0 && !mobileCartOpen && (
+        <button
+          type="button"
+          onClick={() => setMobileCartOpen(true)}
+          className="fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 flex h-14 cursor-pointer items-center justify-between rounded-2xl bg-emerald-600 px-4 text-white shadow-lg shadow-emerald-900/20 transition-transform active:scale-[0.98] md:bottom-4 md:left-[88px] lg:hidden"
+        >
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-7 min-w-7 items-center justify-center rounded-full bg-white/20 px-2 text-xs font-bold tabular-nums">
+              {totalItems}
+            </span>
+            <div className="text-left">
+              <div className="text-xs text-emerald-100">ตะกร้าสินค้า</div>
+              <div className="text-base font-extrabold leading-tight tabular-nums">
                 {money(total)} ฿
-              </span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <Button
-              type="button"
-              variant={payment === 'CASH' ? 'default' : 'outline'}
-              onClick={() => setPayment('CASH')}
-            >
-              เงินสด
-            </Button>
-            <Button
-              type="button"
-              variant={payment === 'TRANSFER' ? 'default' : 'outline'}
-              onClick={() => setPayment('TRANSFER')}
-            >
-              โอนเงิน
-            </Button>
-          </div>
-
-          {payment === 'CASH' && (
-            <div className="space-y-1.5">
-              <Input
-                ref={paidRef}
-                type="number"
-                min={0}
-                step="0.01"
-                value={paid}
-                onChange={(e) => setPaid(e.target.value)}
-                placeholder="รับเงินมา (฿) (F8)"
-                className="text-base font-semibold"
-              />
-              <div className="flex flex-wrap gap-1.5">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setPaid(String(total))}
-                >
-                  พอดี
-                </Button>
-                {[100, 500, 1000].map((v) => (
-                  <Button
-                    key={v}
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setPaid(String(v))}
-                  >
-                    {v}
-                  </Button>
-                ))}
-              </div>
-              {paidNum >= total && total > 0 && (
-                <div className="flex justify-between text-sm font-semibold text-emerald-700">
-                  <span>เงินทอน</span>
-                  <span>{money(change)} ฿</span>
-                </div>
-              )}
-            </div>
-          )}
-
-          {payment === 'TRANSFER' && total > 0 && (
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5">
-              {qrUrl ? (
-                <div className="flex items-center gap-3">
-                  <img
-                    src={qrUrl}
-                    alt="PromptPay QR"
-                    className="h-20 w-20 shrink-0 rounded-md border border-border bg-white p-1"
-                  />
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-1 text-xs font-semibold text-emerald-800">
-                      <QrCode className="h-3.5 w-3.5" />
-                      พร้อมเพย์ล็อกยอด
-                    </div>
-                    <div className="text-base font-bold tabular-nums text-emerald-900">
-                      {money(total)} ฿
-                    </div>
-                    <div className="truncate font-mono text-[11px] text-slate-600">
-                      {formatPromptPayId(settings.promptpay_id)}
-                    </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 px-2 text-xs"
-                      onClick={() => setQrOpen(true)}
-                    >
-                      <Maximize2 className="h-3 w-3" />
-                      ขยายให้ลูกค้าสแกน
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <div className="text-xs text-slate-600">
-                  ตั้งค่า <b>รหัสพร้อมเพย์</b> ในเมนู "ตั้งค่า" เพื่อแสดง QR ล็อกยอดโอนอัตโนมัติ
-                </div>
-              )}
-            </div>
-          )}
-
-          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600">
-            <Checkbox checked={autoPrint} onCheckedChange={(v) => setAutoPrint(Boolean(v))} />
-            พิมพ์ใบเสร็จอัตโนมัติหลังขาย
-          </label>
-
-          <Button
-            className="h-11 w-full bg-emerald-700 text-base font-semibold hover:bg-emerald-800"
-            disabled={!cartLines.length || busy || readOnly}
-            onClick={handleCheckout}
-          >
-            {busy ? 'กำลังบันทึก...' : 'ชำระเงิน / บันทึกบิล (F9)'}
-          </Button>
-
-          {lastSale && (
-            <div className="flex items-center justify-between rounded-md bg-secondary px-2.5 py-1.5 text-xs">
-              <span className="truncate text-muted-foreground">
-                ล่าสุด: #{lastSale.receipt_no}
-              </span>
-              <div className="flex gap-1">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 px-2"
-                  onClick={() =>
-                    onPreview({
-                      title: `ใบเสร็จ #${lastSale.receipt_no}`,
-                      html: buildReceipt(lastSale, settings, true),
-                    })
-                  }
-                >
-                  <Eye className="h-3 w-3" />
-                  ดู
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 px-2"
-                  onClick={() =>
-                    api
-                      .printHtml(
-                        buildReceipt(lastSale, settings, true),
-                        `ใบเสร็จ #${lastSale.receipt_no}`
-                      )
-                      .catch(() => {})
-                  }
-                >
-                  <Printer className="h-3 w-3" />
-                  พิมพ์ซ้ำ
-                </Button>
               </div>
             </div>
-          )}
+          </div>
+          <div className="inline-flex items-center gap-1 rounded-xl bg-white/15 px-3 py-1.5 text-sm font-bold">
+            ชำระเงิน
+            <ChevronRight className="h-4 w-4" />
+          </div>
+        </button>
+      )}
+
+      {/* Mobile Full-Height Checkout Drawer (< lg) */}
+      {mobileCartOpen && (
+        <div className="fixed inset-0 z-50 flex flex-col bg-white pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] lg:hidden">
+          {renderCartContent(true)}
         </div>
-      </Card>
+      )}
 
+      {/* Enlarged PromptPay QR Modal */}
       <Dialog open={qrOpen} onOpenChange={setQrOpen}>
         <DialogContent className="w-[min(360px,92vw)] text-center">
           <DialogHeader className="items-center pr-0">
@@ -624,12 +872,12 @@ export function PosPage({
           </DialogHeader>
           {qrUrl && (
             <div className="flex flex-col items-center gap-3">
-              <div className="rounded-xl border border-border bg-white p-3 shadow-xs">
+              <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs">
                 <img src={qrUrl} alt="PromptPay QR" className="h-60 w-60" />
               </div>
               <div>
                 <div className="text-sm text-muted-foreground">{settings.shop_name}</div>
-                <div className="text-3xl font-bold tabular-nums text-emerald-700">
+                <div className="text-3xl font-extrabold tabular-nums text-emerald-700">
                   {money(total)} ฿
                 </div>
                 <div className="mt-0.5 font-mono text-xs text-muted-foreground">
@@ -641,7 +889,7 @@ export function PosPage({
                   ปิด
                 </Button>
                 <Button
-                  className="flex-1 bg-emerald-700 hover:bg-emerald-800"
+                  className="flex-1 bg-emerald-600 hover:bg-emerald-700"
                   disabled={busy || readOnly}
                   onClick={() => {
                     setQrOpen(false);
