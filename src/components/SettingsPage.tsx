@@ -1,5 +1,6 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  ClipboardCheck,
   DatabaseBackup,
   Eye,
   KeyRound,
@@ -23,25 +24,40 @@ interface SettingsPageProps {
   settings: SettingsMap;
   staffList: string[];
   username: string;
+  accountRole: string;
   activeShift: Shift | null;
   license: LicenseStatus | null;
   onRefresh: () => void;
   onOpenShiftModal: () => void;
+  onRequestLogout: () => void;
   onPreview: (preview: { title: string; html: string }) => void;
   onCheckUpdate: () => void;
+}
+
+function fmtDt(s?: string | null): string {
+  if (!s) return '';
+  const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?))?/);
+  if (!m) return s;
+  return m[4] ? `${m[3]}-${m[2]}-${m[1]} ${m[4]}` : `${m[3]}-${m[2]}-${m[1]}`;
 }
 
 export function SettingsPage({
   settings,
   staffList,
   username,
+  accountRole,
   activeShift,
   license,
   onRefresh,
   onOpenShiftModal,
+  onRequestLogout,
   onPreview,
   onCheckUpdate,
 }: SettingsPageProps) {
+  const isStaff = accountRole === 'staff';
+  const mustSummarize = isStaff && Boolean(activeShift);
+  const roleLabel =
+    accountRole === 'admin' ? 'แอดมิน' : accountRole === 'staff' ? 'พนักงาน' : 'เจ้าของร้าน';
   const [form, setForm] = useState<SettingsMap>(settings);
   const [printers, setPrinters] = useState<string[]>([]);
   const [staffText, setStaffText] = useState(staffList.join('\n'));
@@ -190,7 +206,7 @@ export function SettingsPage({
   }
 
   async function handleLogout() {
-    onOpenShiftModal();
+    onRequestLogout();
   }
 
   return (
@@ -430,12 +446,13 @@ export function SettingsPage({
         <CardHeader>
           <CardTitle>สำรองข้อมูล / อัปเดต / ออกจากสาขา</CardTitle>
           {username && (
-            <CardDescription>
-              บัญชีที่เข้าสู่ระบบปัจจุบัน: <b className="text-foreground">{username}</b>
+            <CardDescription className="flex flex-wrap items-center gap-2 pt-0.5">
+              <span>
+                บัญชีที่เข้าสู่ระบบปัจจุบัน: <b className="text-foreground">{username}</b>
+              </span>
+              <Badge variant={isStaff ? 'off' : 'warn'}>{roleLabel}</Badge>
               {activeShift && (
-                <span className="ml-2 text-emerald-700">
-                  · เข้างานเมื่อ {activeShift.opened_at}
-                </span>
+                <span className="text-emerald-700">· เข้างานเมื่อ {fmtDt(activeShift.opened_at)}</span>
               )}
             </CardDescription>
           )}
@@ -454,9 +471,18 @@ export function SettingsPage({
             เช็กอัปเดตโปรแกรม
           </Button>
           <div className="flex-1" />
-          <Button variant="destructive" onClick={handleLogout}>
+          <Button variant="outline" onClick={onOpenShiftModal}>
+            <ClipboardCheck className="h-4 w-4" />
+            {activeShift ? 'สรุปยอด' : 'ดูสรุปยอด'}
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={mustSummarize}
+            title={mustSummarize ? 'กรุณากดปุ่ม สรุปยอด ก่อนออกจากระบบ' : 'ออกจากระบบ'}
+            onClick={handleLogout}
+          >
             <LogOut className="h-4 w-4" />
-            สรุปยอด & ออกจากระบบ
+            ออกจากระบบ
           </Button>
         </CardContent>
       </Card>

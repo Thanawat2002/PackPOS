@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Boxes, Clock, LogOut } from 'lucide-react';
+import { Boxes, CheckCircle2, ClipboardCheck, Clock, LogOut } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -30,32 +30,48 @@ interface ShiftModalProps {
   onPreview: (preview: { title: string; html: string }) => void;
 }
 
+function fmtDt(s?: string | null): string {
+  if (!s) return '';
+  const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?))?/);
+  if (!m) return s;
+  return m[4] ? `${m[3]}-${m[2]}-${m[1]} ${m[4]}` : `${m[3]}-${m[2]}-${m[1]}`;
+}
+
 export function ShiftModal({
   open,
   onOpenChange,
   activeShift,
   loggedInUser,
+  accountRole,
   readOnly,
   onChanged,
   onLogout,
 }: ShiftModalProps) {
+  const isStaff = accountRole === 'staff';
+  const mustSummarize = isStaff && Boolean(activeShift);
+  const roleLabel =
+    accountRole === 'admin' ? 'แอดมิน' : accountRole === 'staff' ? 'พนักงาน' : 'เจ้าของร้าน';
   const [busy, setBusy] = useState(false);
   const [actualCash, setActualCash] = useState('');
   const [note, setNote] = useState('');
+  const [closedSummary, setClosedSummary] = useState<Shift | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setActualCash('');
     setNote('');
+    setClosedSummary(null);
     onChanged();
   }, [open, onChanged]);
 
-  const expectedCash = activeShift ? r2(activeShift.cash_sales) : 0;
+  const displayShift = activeShift || closedSummary;
+  const expectedCash = displayShift ? r2(displayShift.cash_sales) : 0;
   const countedNum = actualCash.trim() === '' ? null : Number(actualCash);
   const previewDiff =
     countedNum != null && Number.isFinite(countedNum) ? r2(countedNum - expectedCash) : null;
 
-  async function handleConfirmLogout() {
+  async function handleSummarize() {
+    if (!activeShift) return;
     if (actualCash.trim() !== '') {
       const n = Number(actualCash);
       if (!Number.isFinite(n) || n < 0) {
@@ -65,15 +81,31 @@ export function ShiftModal({
     }
     setBusy(true);
     try {
-      if (activeShift) {
-        await api.closeShift({
-          shift_id: activeShift.id,
-          actual_cash: actualCash.trim() === '' ? null : r2(Number(actualCash)),
-          note: note.trim(),
-        });
-      }
+      const closed = await api.closeShift({
+        shift_id: activeShift.id,
+        actual_cash: actualCash.trim() === '' ? null : r2(Number(actualCash)),
+        note: note.trim(),
+      });
+      setClosedSummary(closed);
+      await api.syncNow().catch(() => {});
+      toast.success('บันทึกสรุปยอดเรียบร้อยแล้ว สามารถกดออกจากระบบได้');
+      onChanged();
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleLogoutNow() {
+    if (mustSummarize) {
+      toast.warning('กรุณากดปุ่ม "สรุปยอด" ก่อนออกจากระบบ');
+      return;
+    }
+    setBusy(true);
+    try {
       await api.syncLogout();
-      toast.success('บันทึกสรุปยอดและออกจากระบบเรียบร้อยแล้ว');
+      toast.success('ออกจากระบบเรียบร้อยแล้ว');
       onOpenChange(false);
       onLogout();
     } catch (err) {
@@ -88,137 +120,176 @@ export function ShiftModal({
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <LogOut className="h-5 w-5 text-emerald-700" />
-            สรุปยอด & ออกจากระบบ
+            <ClipboardCheck className="h-5 w-5 text-emerald-700" />
+            สรุปยอดการทำงาน
           </DialogTitle>
           <DialogDescription>
-            ตรวจสอบสรุปยอดขายและรายการสต๊อกในรอบการทำงานนี้ ระบบจะส่งข้อมูลให้เจ้าของร้านทันทีเมื่อออกจากระบบ
+            {isStaff ? (
+              <>
+                กดปุ่ม <b>สรุปยอด</b> เพื่อส่งข้อมูลให้เจ้าของร้านก่อน จึงจะสามารถกด <b>ออกจากระบบ</b> ได้
+              </>
+            ) : (
+              <>
+                ตรวจสอบสรุปยอดการทำงานรอบนี้ (สิทธิ์ <b>{roleLabel}</b> สามารถออกจากระบบได้ทันที)
+              </>
+            )}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="text-xs text-emerald-800">ผู้ใช้งาน</div>
-                <div className="text-lg font-bold text-emerald-950">
-                  {activeShift?.staff || loggedInUser || '-'}
+          {!activeShift && (
+            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm font-medium text-emerald-800">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <span>สรุปยอดเรียบร้อยแล้ว ตอนนี้สามารถกดออกจากระบบได้</span>
+            </div>
+          )}
+
+          {displayShift && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-1.5 text-xs text-emerald-800">
+                    <span>ผู้ใช้งาน</span>
+                    <Badge variant={isStaff ? 'off' : 'warn'}>{roleLabel}</Badge>
+                  </div>
+                  <div className="text-lg font-bold text-emerald-950">
+                    {displayShift.staff || loggedInUser || '-'}
+                  </div>
                 </div>
-              </div>
-              <div className="text-right text-xs text-emerald-900">
-                <Badge variant="ok">กำลังทำงาน</Badge>
-                {activeShift && (
+                <div className="text-right text-xs text-emerald-900">
+                  <Badge variant={activeShift ? 'ok' : 'off'}>
+                    {activeShift ? 'ยังไม่สรุปยอด' : 'สรุปยอดแล้ว'}
+                  </Badge>
                   <div className="mt-1 flex items-center justify-end gap-1">
                     <Clock className="h-3 w-3" />
-                    เข้างาน {activeShift.opened_at}
+                    เข้างาน {fmtDt(displayShift.opened_at)}
                   </div>
-                )}
+                  {displayShift.closed_at && (
+                    <div className="text-[11px] text-emerald-800">
+                      สรุปเมื่อ {fmtDt(displayShift.closed_at)}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
+                <div className="rounded-lg bg-white p-2.5 shadow-xs">
+                  <div className="text-muted-foreground">ยอดขายรวม</div>
+                  <div className="text-sm font-bold">{money(displayShift.total_sales)}</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {int(displayShift.bill_count)} บิล
+                    {displayShift.void_count > 0 ? ` · ยกเลิก ${displayShift.void_count}` : ''}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-white p-2.5 shadow-xs">
+                  <div className="text-muted-foreground">ขายเงินสด</div>
+                  <div className="text-sm font-bold text-emerald-700">
+                    {money(displayShift.cash_sales)}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-white p-2.5 shadow-xs">
+                  <div className="text-muted-foreground">ขายโอนเงิน</div>
+                  <div className="text-sm font-bold text-sky-700">
+                    {money(displayShift.transfer_sales)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 text-xs shadow-xs">
+                <div className="flex items-center gap-1.5 font-medium text-slate-700">
+                  <Boxes className="h-3.5 w-3.5 text-emerald-700" />
+                  รายการสต๊อกรอบนี้
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="text-emerald-700">
+                    รับเข้า <b>{int(displayShift.stock_in_count || 0)}</b> ครั้ง (+
+                    {int(displayShift.stock_in_qty || 0)})
+                  </span>
+                  <span className="text-amber-700">
+                    เบิกออก <b>{int(displayShift.stock_out_count || 0)}</b> ครั้ง (-
+                    {int(displayShift.stock_out_qty || 0)})
+                  </span>
+                </div>
               </div>
             </div>
+          )}
 
+          {activeShift && (
+            <div className="grid gap-3">
+              <label className="grid gap-1 text-xs font-medium text-slate-700">
+                ยอดเงินสดที่นับได้จริง (บาท · ไม่บังคับ)
+                <Input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={actualCash}
+                  onChange={(e) => setActualCash(e.target.value)}
+                  placeholder={`ยอดขายเงินสดในระบบ ${money(expectedCash)}`}
+                  disabled={readOnly || busy}
+                />
+              </label>
+
+              {previewDiff !== null && (
+                <div
+                  className={cn(
+                    'flex items-center justify-between rounded-lg px-3 py-2 text-sm font-medium',
+                    previewDiff === 0
+                      ? 'bg-emerald-50 text-emerald-800'
+                      : previewDiff > 0
+                        ? 'bg-sky-50 text-sky-800'
+                        : 'bg-red-50 text-red-800'
+                  )}
+                >
+                  <span>ส่วนต่างเงินสด (นับจริง - ยอดขายสด)</span>
+                  <span className="font-bold">
+                    {previewDiff === 0
+                      ? 'ตรงยอด (0.00)'
+                      : `${previewDiff > 0 ? '+' : ''}${money(previewDiff)} (${previewDiff > 0 ? 'เกิน' : 'ขาด'})`}
+                  </span>
+                </div>
+              )}
+
+              <label className="grid gap-1 text-xs font-medium text-slate-700">
+                หมายเหตุ (ไม่บังคับ)
+                <Input
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="เช่น ส่งมอบของเรียบร้อย"
+                  disabled={readOnly || busy}
+                />
+              </label>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onOpenChange(false)}
+              disabled={busy}
+            >
+              ปิด
+            </Button>
             {activeShift && (
-              <>
-                <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
-                  <div className="rounded-lg bg-white p-2.5 shadow-xs">
-                    <div className="text-muted-foreground">ยอดขายรวม</div>
-                    <div className="text-sm font-bold">{money(activeShift.total_sales)}</div>
-                    <div className="text-[11px] text-muted-foreground">
-                      {int(activeShift.bill_count)} บิล
-                      {activeShift.void_count > 0 ? ` · ยกเลิก ${activeShift.void_count}` : ''}
-                    </div>
-                  </div>
-                  <div className="rounded-lg bg-white p-2.5 shadow-xs">
-                    <div className="text-muted-foreground">ขายเงินสด</div>
-                    <div className="text-sm font-bold text-emerald-700">
-                      {money(activeShift.cash_sales)}
-                    </div>
-                  </div>
-                  <div className="rounded-lg bg-white p-2.5 shadow-xs">
-                    <div className="text-muted-foreground">ขายโอนเงิน</div>
-                    <div className="text-sm font-bold text-sky-700">
-                      {money(activeShift.transfer_sales)}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 text-xs shadow-xs">
-                  <div className="flex items-center gap-1.5 font-medium text-slate-700">
-                    <Boxes className="h-3.5 w-3.5 text-emerald-700" />
-                    รายการสต๊อกรอบนี้
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="text-emerald-700">
-                      รับเข้า <b>{int(activeShift.stock_in_count || 0)}</b> ครั้ง (+
-                      {int(activeShift.stock_in_qty || 0)})
-                    </span>
-                    <span className="text-amber-700">
-                      เบิกออก <b>{int(activeShift.stock_out_count || 0)}</b> ครั้ง (-
-                      {int(activeShift.stock_out_qty || 0)})
-                    </span>
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-
-          <div className="grid gap-3">
-            <label className="grid gap-1 text-xs font-medium text-slate-700">
-              ยอดเงินสดที่นับได้จริง (บาท · ไม่บังคับ)
-              <Input
-                type="number"
-                step="0.01"
-                min="0"
-                value={actualCash}
-                onChange={(e) => setActualCash(e.target.value)}
-                placeholder={`ยอดขายเงินสดในระบบ ${money(expectedCash)}`}
-                disabled={readOnly || busy}
-              />
-            </label>
-
-            {previewDiff !== null && (
-              <div
-                className={cn(
-                  'flex items-center justify-between rounded-lg px-3 py-2 text-sm font-medium',
-                  previewDiff === 0
-                    ? 'bg-emerald-50 text-emerald-800'
-                    : previewDiff > 0
-                      ? 'bg-sky-50 text-sky-800'
-                      : 'bg-red-50 text-red-800'
-                )}
-              >
-                <span>ส่วนต่างเงินสด (นับจริง - ยอดขายสด)</span>
-                <span className="font-bold">
-                  {previewDiff === 0
-                    ? 'ตรงยอด (0.00)'
-                    : `${previewDiff > 0 ? '+' : ''}${money(previewDiff)} (${previewDiff > 0 ? 'เกิน' : 'ขาด'})`}
-                </span>
-              </div>
-            )}
-
-            <label className="grid gap-1 text-xs font-medium text-slate-700">
-              หมายเหตุก่อนออกงาน (ไม่บังคับ)
-              <Input
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="เช่น ส่งมอบของเรียบร้อย"
-                disabled={readOnly || busy}
-              />
-            </label>
-
-            <div className="flex justify-end gap-2 pt-1">
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
-                ยกเลิก
-              </Button>
               <Button
                 type="button"
-                variant="destructive"
                 disabled={readOnly || busy}
-                onClick={handleConfirmLogout}
+                onClick={handleSummarize}
               >
-                <LogOut className="h-4 w-4" />
-                {busy ? 'กำลังบันทึกและซิงค์...' : 'ยืนยันสรุปยอด & ออกจากระบบ'}
+                <ClipboardCheck className="h-4 w-4" />
+                {busy ? 'กำลังสรุปยอด...' : 'สรุปยอด'}
               </Button>
-            </div>
+            )}
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={busy || mustSummarize}
+              onClick={handleLogoutNow}
+              title={mustSummarize ? 'กรุณากดปุ่ม สรุปยอด ก่อนออกจากระบบ' : 'ออกจากระบบ'}
+            >
+              <LogOut className="h-4 w-4" />
+              ออกจากระบบ
+            </Button>
           </div>
         </div>
       </DialogContent>

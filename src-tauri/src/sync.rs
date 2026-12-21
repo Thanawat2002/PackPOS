@@ -316,6 +316,37 @@ pub async fn refresh_license(db: &Arc<Mutex<Db>>, app: &AppHandle) -> Result<Lic
     Ok(st)
 }
 
+pub async fn delete_movement_remote(db: &Arc<Mutex<Db>>, id: &str) -> Result<(), String> {
+    let cfg = {
+        let guard = db.lock().map_err(|_| "DB lock error")?;
+        guard.get_sync_config()
+    };
+    if cfg.server_url.is_empty() || cfg.token.is_empty() || cfg.shop_id.is_empty() {
+        return Ok(());
+    }
+    let base = cfg.server_url.trim().trim_end_matches('/');
+    let client = http_client()?;
+    let url = format!("{base}/api/movements/{id}");
+    let res = client
+        .delete(&url)
+        .header("x-app-version", env!("CARGO_PKG_VERSION"))
+        .header("authorization", format!("Bearer {}", cfg.token))
+        .send()
+        .await
+        .map_err(|_| "เชื่อมต่ออินเทอร์เน็ตไม่ได้ (ต้องออนไลน์เพื่อลบข้อมูลบนเซิร์ฟเวอร์ด้วย)".to_string())?;
+    let status = res.status();
+    let data: Value = res.json().await.unwrap_or_else(|_| json!({}));
+    if !status.is_success() || !data.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let msg = data
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("ลบรายการบนเซิร์ฟเวอร์ไม่สำเร็จ")
+            .to_string();
+        return Err(msg);
+    }
+    Ok(())
+}
+
 pub async fn redeem_license(
     db: &Arc<Mutex<Db>>,
     app: &AppHandle,

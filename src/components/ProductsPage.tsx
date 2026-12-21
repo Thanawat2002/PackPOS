@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { Download, Pencil, Plus } from 'lucide-react';
+import { Download, Pencil, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -20,11 +20,12 @@ import type { Product } from '@/types';
 
 interface ProductsPageProps {
   products: Product[];
+  canDelete: boolean;
   readOnly: boolean;
   onRefresh: () => void;
 }
 
-export function ProductsPage({ products, readOnly, onRefresh }: ProductsPageProps) {
+export function ProductsPage({ products, canDelete, readOnly, onRefresh }: ProductsPageProps) {
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState<Partial<Product> | null>(null);
   const [busy, setBusy] = useState(false);
@@ -65,6 +66,24 @@ export function ProductsPage({ products, readOnly, onRefresh }: ProductsPageProp
     try {
       await api.setProductActive(p.id, p.active === 0);
       toast.success(p.active ? 'ปิดใช้งานสินค้าแล้ว' : 'เปิดใช้งานสินค้าแล้ว');
+      onRefresh();
+    } catch (err) {
+      toast.error(String(err));
+    }
+  }
+
+  async function handleDelete(p: Product) {
+    const label = [p.name, p.size].filter(Boolean).join(' ');
+    if (
+      !window.confirm(
+        `ลบสินค้า "${label}" ถาวร?\n(ประวัติบิลขายเดิมจะยังคงอยู่ แต่สินค้านี้จะหายจากหน้าร้านและหน้าเว็บทั้งหมด)`
+      )
+    ) {
+      return;
+    }
+    try {
+      await api.deleteProduct(p.id);
+      toast.success(`ลบสินค้า "${label}" แล้ว`);
       onRefresh();
     } catch (err) {
       toast.error(String(err));
@@ -187,6 +206,18 @@ export function ProductsPage({ products, readOnly, onRefresh }: ProductsPageProp
                   >
                     {p.active ? 'ปิด' : 'เปิด'}
                   </Button>
+                  {canDelete && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 rounded-lg text-red-600 hover:bg-red-50 hover:text-red-700"
+                      title="ลบสินค้า"
+                      disabled={readOnly}
+                      onClick={() => handleDelete(p)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
                 </div>
               </div>
             </div>
@@ -256,6 +287,18 @@ export function ProductsPage({ products, readOnly, onRefresh }: ProductsPageProp
                       >
                         {p.active ? 'ปิดขาย' : 'เปิดขาย'}
                       </Button>
+                      {canDelete && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                          disabled={readOnly}
+                          onClick={() => handleDelete(p)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          ลบ
+                        </Button>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))}

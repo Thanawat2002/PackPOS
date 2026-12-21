@@ -22,13 +22,29 @@ import type { Sale, SalesSummary, SettingsMap } from '@/types';
 
 interface HistoryPageProps {
   settings: SettingsMap;
+  isStaff: boolean;
+  canVoid: boolean;
   readOnly: boolean;
   onRefresh: () => void;
   onPreview: (preview: { title: string; html: string }) => void;
 }
 
-export function HistoryPage({ settings, readOnly, onRefresh, onPreview }: HistoryPageProps) {
+function daysAgoStr(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() - days);
+  return d.toLocaleString('sv-SE').slice(0, 10);
+}
+
+export function HistoryPage({
+  settings,
+  isStaff,
+  canVoid,
+  readOnly,
+  onRefresh,
+  onPreview,
+}: HistoryPageProps) {
   const today = todayStr();
+  const minDate = isStaff ? daysAgoStr(2) : undefined;
   const [from, setFrom] = useState(today);
   const [to, setTo] = useState(today);
   const [status, setStatus] = useState('');
@@ -132,14 +148,32 @@ export function HistoryPage({ settings, readOnly, onRefresh, onPreview }: Histor
           <Input
             type="date"
             value={from}
-            onChange={(e) => setFrom(e.target.value)}
+            min={minDate}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (minDate && v && v < minDate) {
+                toast.info('พนักงานดูประวัติบิลย้อนหลังได้สูงสุด 3 วัน');
+                setFrom(minDate);
+              } else {
+                setFrom(v);
+              }
+            }}
             className="h-9 w-auto rounded-xl bg-white"
           />
           <span className="text-slate-400">–</span>
           <Input
             type="date"
             value={to}
-            onChange={(e) => setTo(e.target.value)}
+            min={minDate}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (minDate && v && v < minDate) {
+                toast.info('พนักงานดูประวัติบิลย้อนหลังได้สูงสุด 3 วัน');
+                setTo(minDate);
+              } else {
+                setTo(v);
+              }
+            }}
             className="h-9 w-auto rounded-xl bg-white"
           />
           <Select
@@ -189,6 +223,12 @@ export function HistoryPage({ settings, readOnly, onRefresh, onPreview }: Histor
           </Button>
         </div>
       </div>
+
+      {isStaff && (
+        <div className="text-xs text-slate-500">
+          สิทธิ์พนักงาน: ดูประวัติบิลย้อนหลังได้สูงสุด 3 วัน (ตั้งแต่ {minDate})
+        </div>
+      )}
 
       {summary && (
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
@@ -252,7 +292,7 @@ export function HistoryPage({ settings, readOnly, onRefresh, onPreview }: Histor
                   <Eye className="h-3.5 w-3.5" />
                   ดูใบเสร็จ
                 </Button>
-                {s.status === 'PAID' && !readOnly && (
+                {canVoid && s.status === 'PAID' && !readOnly && (
                   <Button
                     variant="ghost"
                     size="icon"
@@ -328,7 +368,7 @@ export function HistoryPage({ settings, readOnly, onRefresh, onPreview }: Histor
                       >
                         <Printer className="h-3.5 w-3.5" />
                       </Button>
-                      {s.status === 'PAID' && !readOnly && (
+                      {canVoid && s.status === 'PAID' && !readOnly && (
                         <Button
                           variant="ghost"
                           size="icon"

@@ -122,7 +122,38 @@ fn set_product_active(
     Ok(())
 }
 
+#[tauri::command]
+fn delete_product(state: State<'_, AppState>, app: AppHandle, id: String) -> Result<(), String> {
+    {
+        let guard = state.db.lock().map_err(|_| "DB lock error")?;
+        license::assert_writable(&guard)?;
+        if guard.get_sync_config().account_role == "staff" {
+            return Err("เฉพาะเจ้าของร้านเท่านั้นที่ลบสินค้าได้".to_string());
+        }
+        guard.delete_product(&id)?;
+    }
+    spawn_kick_sync(&state, app);
+    Ok(())
+}
+
 // ---------- Movements ----------
+#[tauri::command]
+async fn delete_movement(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    {
+        let guard = state.db.lock().map_err(|_| "DB lock error")?;
+        license::assert_writable(&guard)?;
+        if guard.get_sync_config().account_role == "staff" {
+            return Err("เฉพาะเจ้าของร้านเท่านั้นที่ลบความเคลื่อนไหวสต๊อกได้".to_string());
+        }
+    }
+    sync::delete_movement_remote(&state.db, &id).await?;
+    let guard = state.db.lock().map_err(|_| "DB lock error")?;
+    guard.delete_movement(&id)
+}
+
 #[tauri::command]
 fn add_movement(
     state: State<'_, AppState>,
@@ -166,16 +197,30 @@ fn create_sale(
     Ok(created)
 }
 
+fn clamp_staff_sales_filter(db: &Db, mut filter: SalesFilter) -> SalesFilter {
+    if db.get_sync_config().account_role == "staff" {
+        let min_day = (chrono::Local::now().date_naive() - chrono::Duration::days(2))
+            .format("%Y-%m-%d")
+            .to_string();
+        let needs_clamp = match filter.from.as_deref() {
+            Some(f) if !f.trim().is_empty() => f < min_day.as_str(),
+            _ => true,
+        };
+        if needs_clamp {
+            filter.from = Some(min_day);
+        }
+    }
+    filter
+}
+
 #[tauri::command]
 fn list_sales(
     state: State<'_, AppState>,
     filter: Option<SalesFilter>,
 ) -> Result<Vec<Sale>, String> {
-    state
-        .db
-        .lock()
-        .map_err(|_| "DB lock error")?
-        .list_sales(&filter.unwrap_or_default())
+    let guard = state.db.lock().map_err(|_| "DB lock error")?;
+    let f = clamp_staff_sales_filter(&guard, filter.unwrap_or_default());
+    guard.list_sales(&f)
 }
 
 #[tauri::command]
@@ -188,11 +233,9 @@ fn sales_summary(
     state: State<'_, AppState>,
     filter: Option<SalesFilter>,
 ) -> Result<SalesSummary, String> {
-    state
-        .db
-        .lock()
-        .map_err(|_| "DB lock error")?
-        .sales_summary(&filter.unwrap_or_default())
+    let guard = state.db.lock().map_err(|_| "DB lock error")?;
+    let f = clamp_staff_sales_filter(&guard, filter.unwrap_or_default());
+    guard.sales_summary(&f)
 }
 
 #[tauri::command]
@@ -202,13 +245,17 @@ fn daily_report(
     to: Option<String>,
 ) -> Result<DailyReportData, String> {
     let guard = state.db.lock().map_err(|_| "DB lock error")?;
-    let summary = guard.sales_summary(&SalesFilter {
-        from: from.clone(),
-        to: to.clone(),
-        status: None,
-        q: None,
-    })?;
-    let items = guard.sales_item_summary(from.as_deref(), to.as_deref())?;
+    let f = clamp_staff_sales_filter(
+        &guard,
+        SalesFilter {
+            from,
+            to,
+            status: None,
+            q: None,
+        },
+    );
+    let summary = guard.sales_summary(&f)?;
+    let items = guard.sales_item_summary(f.from.as_deref(), f.to.as_deref())?;
     let printed_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     Ok(DailyReportData {
         summary,
@@ -227,6 +274,9 @@ fn void_sale(
     let voided = {
         let guard = state.db.lock().map_err(|_| "DB lock error")?;
         license::assert_writable(&guard)?;
+        if guard.get_sync_config().account_role == "staff" {
+            return Err("เฉพาะเจ้าของร้านและผู้ดูแลระบบเท่านั้นที่ยกเลิกบิลได้".to_string());
+        }
         guard.void_sale(&id, &reason)?
     };
     spawn_kick_sync(&state, app);
@@ -384,11 +434,14 @@ async fn sync_now(state: State<'_, AppState>, app: AppHandle) -> Result<SyncStat
 async fn sync_logout(state: State<'_, AppState>, app: AppHandle) -> Result<bool, String> {
     let pending_before = {
         let guard = state.db.lock().map_err(|_| "DB lock error")?;
-        if let Some(sh) = guard.get_active_shift()? {
-            return Err(format!(
-                "ยังมีกะของ \"{}\" เปิดอยู่ กรุณาปิดกะและสรุปยอดก่อนออกจากระบบ",
-                sh.staff
-            ));
+        let is_staff = guard.get_sync_config().account_role == "staff";
+        if is_staff {
+            if let Some(sh) = guard.get_active_shift()? {
+                return Err(format!(
+                    "ยังมีรอบการทำงานของ \"{}\" เปิดอยู่ กรุณากดสรุปยอดก่อนออกจากระบบ",
+                    sh.staff
+                ));
+            }
         }
         guard.pending_count()
     };
@@ -546,7 +599,9 @@ pub fn run() {
             list_products,
             save_product,
             set_product_active,
+            delete_product,
             add_movement,
+            delete_movement,
             list_movements,
             create_sale,
             list_sales,

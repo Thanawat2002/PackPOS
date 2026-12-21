@@ -1,13 +1,17 @@
 import {
   Boxes,
+  CheckCircle2,
+  ClipboardCheck,
   Cloud,
   CloudOff,
+  Crown,
   Download,
   History,
   LogOut,
   Package,
   RefreshCw,
   Settings,
+  Shield,
   ShoppingCart,
   Tag,
   User,
@@ -31,6 +35,7 @@ interface SidebarProps {
   syncStatus: SyncStatus | null;
   activeShift: Shift | null;
   onOpenShiftModal: () => void;
+  onRequestLogout: () => void;
   onSyncNow: () => void;
   version: string;
   updateAvailable: string | null;
@@ -43,6 +48,7 @@ export function Sidebar({
   syncStatus,
   activeShift,
   onOpenShiftModal,
+  onRequestLogout,
   onSyncNow,
   version,
   updateAvailable,
@@ -50,6 +56,16 @@ export function Sidebar({
 }: SidebarProps) {
   const syncing = syncStatus?.state === 'syncing';
   const offline = syncStatus?.state === 'offline' || syncStatus?.state === 'error';
+  const role = syncStatus?.account_role || '';
+  const isStaff = role === 'staff';
+  const mustSummarize = isStaff && Boolean(activeShift);
+  const roleMeta =
+    role === 'admin'
+      ? { label: 'แอดมิน', cls: 'bg-violet-500/20 text-violet-300 border-violet-400/30', Icon: Shield }
+      : role === 'staff'
+        ? { label: 'พนักงาน', cls: 'bg-sky-500/20 text-sky-300 border-sky-400/30', Icon: User }
+        : { label: 'เจ้าของร้าน', cls: 'bg-amber-500/20 text-amber-300 border-amber-400/30', Icon: Crown };
+  const RoleIcon = roleMeta.Icon;
 
   return (
     <>
@@ -64,10 +80,23 @@ export function Sidebar({
               <div className="truncate text-sm font-bold leading-tight">
                 {syncStatus?.shop?.name || 'PackPOS'}
               </div>
-              <div className="truncate text-[11px] text-slate-400">
-                {syncStatus?.shop
-                  ? `${syncStatus.shop.code}${syncStatus.username ? ` · ${syncStatus.username}` : ''}`
-                  : `v${version}`}
+              <div className="flex items-center gap-1.5 truncate text-[11px] text-slate-400">
+                <span className="truncate">
+                  {syncStatus?.shop
+                    ? `${syncStatus.shop.code}${syncStatus.username ? ` · ${syncStatus.username}` : ''}`
+                    : `v${version}`}
+                </span>
+                {syncStatus?.username && (
+                  <span
+                    className={cn(
+                      'inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none',
+                      roleMeta.cls
+                    )}
+                  >
+                    <RoleIcon className="h-2.5 w-2.5" />
+                    {roleMeta.label}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -75,11 +104,33 @@ export function Sidebar({
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               onClick={onOpenShiftModal}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-rose-300 transition-colors active:scale-95"
-              title="สรุปยอดและออกจากระบบ"
+              className={cn(
+                'inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors active:scale-95',
+                activeShift
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-slate-800 text-emerald-400'
+              )}
+              title="สรุปยอดการทำงาน"
+            >
+              {activeShift ? (
+                <ClipboardCheck className="h-3.5 w-3.5" />
+              ) : (
+                <CheckCircle2 className="h-3.5 w-3.5" />
+              )}
+              <span>{activeShift ? 'สรุปยอด' : 'สรุปแล้ว'}</span>
+            </button>
+
+            <button
+              onClick={onRequestLogout}
+              className={cn(
+                'inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors active:scale-95',
+                mustSummarize
+                  ? 'bg-slate-800/70 text-slate-500'
+                  : 'bg-rose-500/20 text-rose-300'
+              )}
+              title={mustSummarize ? 'กรุณากดสรุปยอดก่อนออกจากระบบ' : 'ออกจากระบบ'}
             >
               <LogOut className="h-3.5 w-3.5" />
-              <span>ออกงาน</span>
             </button>
 
             <button
@@ -149,29 +200,77 @@ export function Sidebar({
         <div className="space-y-2 border-t border-slate-800 p-2 text-xs lg:p-3">
           {syncStatus?.username && (
             <div
-              title={`เข้าสู่ระบบ: ${syncStatus.username}${activeShift ? ` · เข้างาน ${activeShift.opened_at}` : ''}`}
-              className="flex items-center justify-center gap-2 rounded-xl bg-slate-800/50 px-2 py-1.5 text-slate-300 lg:justify-start lg:px-2.5"
+              title={`เข้าสู่ระบบ: ${syncStatus.username} (${roleMeta.label})${activeShift ? ` · เข้างาน ${activeShift.opened_at}` : ''}`}
+              className="flex items-center justify-center gap-2 rounded-xl bg-slate-800/60 px-2 py-2 text-slate-300 lg:justify-start lg:px-2.5"
             >
-              <User className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-              <div className="hidden min-w-0 lg:block">
-                <div className="truncate font-medium text-white">{syncStatus.username}</div>
-                {activeShift && (
-                  <div className="truncate text-[10px] text-slate-400">
-                    เข้างาน {activeShift.opened_at.slice(11, 16)}
-                  </div>
+              <RoleIcon
+                className={cn(
+                  'h-4 w-4 shrink-0',
+                  role === 'admin'
+                    ? 'text-violet-400'
+                    : role === 'staff'
+                      ? 'text-sky-400'
+                      : 'text-amber-400'
                 )}
+              />
+              <div className="hidden min-w-0 flex-1 lg:block">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate font-medium text-white">{syncStatus.username}</span>
+                </div>
+                <div className="mt-0.5 flex items-center gap-1.5">
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none',
+                      roleMeta.cls
+                    )}
+                  >
+                    {roleMeta.label}
+                  </span>
+                  {activeShift && (
+                    <span className="truncate text-[10px] text-slate-400">
+                      {activeShift.opened_at.slice(11, 16)}
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
           )}
 
           <button
             onClick={onOpenShiftModal}
-            title="สรุปยอดและออกจากระบบ"
-            className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-rose-500/15 px-2 py-2 font-medium text-rose-300 transition-colors hover:bg-rose-500/25 lg:justify-between lg:px-2.5"
+            title={activeShift ? 'คลิกเพื่อสรุปยอดการทำงาน' : 'สรุปยอดเรียบร้อยแล้ว'}
+            className={cn(
+              'flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-2 py-2 font-medium transition-colors lg:justify-between lg:px-2.5',
+              activeShift
+                ? 'bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600/30'
+                : 'bg-slate-800/80 text-emerald-400 hover:bg-slate-800'
+            )}
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              {activeShift ? (
+                <ClipboardCheck className="h-4 w-4 shrink-0" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              )}
+              <span className="hidden truncate lg:inline">
+                {activeShift ? 'สรุปยอด' : 'สรุปยอดแล้ว'}
+              </span>
+            </div>
+          </button>
+
+          <button
+            onClick={onRequestLogout}
+            title={mustSummarize ? 'กรุณากดปุ่ม สรุปยอด ก่อนออกจากระบบ' : 'ออกจากระบบ'}
+            className={cn(
+              'flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-2 py-2 font-medium transition-colors lg:justify-between lg:px-2.5',
+              mustSummarize
+                ? 'bg-slate-800/50 text-slate-500 hover:bg-slate-800/80'
+                : 'bg-rose-500/20 text-rose-300 hover:bg-rose-500/30'
+            )}
           >
             <div className="flex min-w-0 items-center gap-1.5">
               <LogOut className="h-4 w-4 shrink-0" />
-              <span className="hidden truncate lg:inline">สรุปยอด & ออกงาน</span>
+              <span className="hidden truncate lg:inline">ออกจากระบบ</span>
             </div>
           </button>
 

@@ -21,6 +21,7 @@ export const api = {
   saveProduct: (product: SaveProductInput) => invoke<string>('save_product', { product }),
   setProductActive: (id: string, active: boolean) =>
     invoke<void>('set_product_active', { id, active }),
+  deleteProduct: (id: string) => invoke<void>('delete_product', { id }),
 
   addMovement: (movement: {
     type: 'IN' | 'OUT' | 'ADJUST';
@@ -29,6 +30,7 @@ export const api = {
     person?: string;
     note?: string;
   }) => invoke<Movement>('add_movement', { movement }),
+  deleteMovement: (id: string) => invoke<void>('delete_movement', { id }),
   listMovements: (filter?: { from?: string; to?: string; product_id?: string; type?: string }) =>
     invoke<Movement[]>('list_movements', { filter: filter || null }),
 

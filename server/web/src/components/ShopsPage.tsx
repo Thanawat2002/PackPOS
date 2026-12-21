@@ -958,7 +958,7 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
       </Dialog>
 
       <Dialog open={Boolean(devUser)} onOpenChange={(open) => !open && setDevUser('')}>
-        <DialogContent className="max-w-3xl">
+        <DialogContent className="w-[min(780px,95vw)] max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <MonitorSmartphone className="h-5 w-5 text-emerald-700" />

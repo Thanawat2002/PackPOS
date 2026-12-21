@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import {
@@ -15,7 +16,19 @@ import {
 } from '@/components/ui/table';
 import { byProduct, int, money } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import type { ApiFn, Shop, StockResponse } from '@/types';
+import type { ApiFn, Product, ShiftMovement, Shop, StockResponse } from '@/types';
+
+const MOVE_LABEL: Record<string, string> = {
+  IN: 'รับเข้า',
+  OUT: 'เบิกออก',
+  ADJUST: 'ปรับสต๊อก',
+};
+
+interface StockMovementRow extends ShiftMovement {
+  shop_id: string;
+  shop_code?: string;
+  shop_name?: string;
+}
 
 interface StockPageProps {
   api: ApiFn;
@@ -26,6 +39,7 @@ interface StockPageProps {
 
 export function StockPage({ api, shops, forcedShopId, ensureShops }: StockPageProps) {
   const [stockData, setStockData] = useState<StockResponse | null>(null);
+  const [movements, setMovements] = useState<StockMovementRow[]>([]);
   const [search, setSearch] = useState('');
   const [onlyLow, setOnlyLow] = useState(false);
   const [showInactive, setShowInactive] = useState(false);
@@ -36,14 +50,50 @@ export function StockPage({ api, shops, forcedShopId, ensureShops }: StockPagePr
     try {
       await ensureShops();
       const q = forcedShopId ? `?shop=${encodeURIComponent(forcedShopId)}` : '';
-      const d = await api<StockResponse>('/stock' + q);
+      const [d, mv] = await Promise.all([
+        api<StockResponse>('/stock' + q),
+        api<{ ok: true; movements: StockMovementRow[] }>('/movements' + q),
+      ]);
       setStockData(d);
+      setMovements(mv.movements || []);
     } catch {
       // handled by api()
     } finally {
       setLoading(false);
     }
   }, [api, ensureShops, forcedShopId]);
+
+  async function handleDeleteProduct(p: Product) {
+    const label = [p.name, p.size].filter(Boolean).join(' ');
+    if (
+      !window.confirm(
+        `ลบสินค้า "${label}" ถาวร?\nสินค้านี้จะถูกลบออกจากทุกเครื่องหน้าร้านเมื่อซิงค์ (ประวัติบิลขายเดิมยังคงอยู่)`
+      )
+    ) {
+      return;
+    }
+    try {
+      await api(`/products/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
+      toast.success(`ลบสินค้า "${label}" แล้ว`);
+      await load();
+    } catch {
+      // handled by api()
+    }
+  }
+
+  async function handleDeleteMovement(m: StockMovementRow) {
+    const label = `${MOVE_LABEL[m.type] || m.type} ${m.name} ${m.size || ''} (${m.qty > 0 ? `+${m.qty}` : m.qty} ${m.unit})`;
+    if (!window.confirm(`ลบความเคลื่อนไหว "${m.doc_no}" (${label})?`)) {
+      return;
+    }
+    try {
+      await api(`/movements/${encodeURIComponent(m.id)}`, { method: 'DELETE' });
+      toast.success(`ลบรายการ ${m.doc_no} แล้ว`);
+      await load();
+    } catch {
+      // handled by api()
+    }
+  }
 
   useEffect(() => {
     load();
@@ -119,7 +169,18 @@ export function StockPage({ api, shops, forcedShopId, ensureShops }: StockPagePr
                     {p.min_qty > 0 ? ` · จุดสั่งซื้อ ${int(p.min_qty)}` : ''}
                   </div>
                 </div>
-                {!p.active && <Badge variant="off">ปิดขาย</Badge>}
+                <div className="flex items-center gap-1">
+                  {!p.active && <Badge variant="off">ปิดขาย</Badge>}
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7 text-red-600 hover:bg-red-50 hover:text-red-700"
+                    title="ลบสินค้า"
+                    onClick={() => handleDeleteProduct(p)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
               </div>
               <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-slate-100 pt-2">
                 {shops.map((s, idx) => {
@@ -171,6 +232,7 @@ export function StockPage({ api, shops, forcedShopId, ensureShops }: StockPagePr
                     </TableHead>
                   ))}
                   {shops.length > 1 && <TableHead className="text-right">รวม</TableHead>}
+                  <TableHead />
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -208,6 +270,17 @@ export function StockPage({ api, shops, forcedShopId, ensureShops }: StockPagePr
                         <b>{int(vals.reduce((a, b) => a + b, 0))}</b> {p.unit}
                       </TableCell>
                     )}
+                    <TableCell className="text-right">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                        onClick={() => handleDeleteProduct(p)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        ลบ
+                      </Button>
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -215,11 +288,83 @@ export function StockPage({ api, shops, forcedShopId, ensureShops }: StockPagePr
           ) : (
             <div className="py-6 text-center text-sm text-muted-foreground">ไม่พบสินค้า</div>
           )}
-          <div className="mt-3 text-xs text-muted-foreground">
+          <div className="p-3 text-xs text-muted-foreground">
             <Badge variant="warn">ใกล้หมด</Badge> ต่ำกว่าหรือเท่ากับจุดสั่งซื้อ ·{' '}
             <Badge variant="void">ติดลบ</Badge> มักเกิดจากหลายเครื่องขายพร้อมกันตอนออฟไลน์
             ให้ปรับยอดที่สาขา
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">ความเคลื่อนไหวสต๊อกล่าสุด (รับเข้า / เบิกออก / ปรับสต๊อก)</CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+          {movements.length ? (
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>เลขเอกสาร</TableHead>
+                    <TableHead>วันเวลา</TableHead>
+                    {shops.length > 1 && <TableHead>สาขา</TableHead>}
+                    <TableHead>ประเภท</TableHead>
+                    <TableHead>สินค้า</TableHead>
+                    <TableHead className="text-right">จำนวน</TableHead>
+                    <TableHead>ผู้ทำ / หมายเหตุ</TableHead>
+                    <TableHead />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {movements.map((m) => (
+                    <TableRow key={m.id}>
+                      <TableCell className="font-mono text-xs">{m.doc_no}</TableCell>
+                      <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                        {(m.created_at || '').slice(0, 16)}
+                      </TableCell>
+                      {shops.length > 1 && (
+                        <TableCell className="text-xs">
+                          {m.shop_code || m.shop_name || '-'}
+                        </TableCell>
+                      )}
+                      <TableCell>
+                        <Badge
+                          variant={m.type === 'IN' ? 'ok' : m.type === 'OUT' ? 'warn' : 'off'}
+                        >
+                          {MOVE_LABEL[m.type] || m.type}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-xs font-medium">
+                        {[m.name, m.size && `เบอร์ ${m.size}`].filter(Boolean).join(' ') || '-'}
+                      </TableCell>
+                      <TableCell className="text-right font-semibold tabular-nums">
+                        {m.qty > 0 ? `+${int(m.qty)}` : int(m.qty)} {m.unit}
+                      </TableCell>
+                      <TableCell className="max-w-[200px] truncate text-xs text-muted-foreground">
+                        {[m.person, m.note].filter(Boolean).join(' · ') || '-'}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                          onClick={() => handleDeleteMovement(m)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          ลบ
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          ) : (
+            <div className="py-8 text-center text-sm text-muted-foreground">
+              ยังไม่มีรายการรับเข้า / เบิกออก / ปรับสต๊อก
+            </div>
+          )}
         </CardContent>
       </Card>
     </section>

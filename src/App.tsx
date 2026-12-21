@@ -136,6 +136,26 @@ export default function App() {
   }
 
   const readOnly = Boolean(syncStatus?.license?.read_only);
+  const isStaff = syncStatus?.account_role === 'staff';
+  const mustSummarizeBeforeLogout = isStaff && Boolean(activeShift);
+
+  async function handleRequestLogout() {
+    if (mustSummarizeBeforeLogout) {
+      toast.warning('กรุณากดปุ่ม "สรุปยอด" ก่อนออกจากระบบ');
+      setShiftModalOpen(true);
+      return;
+    }
+    if (!window.confirm('ต้องการออกจากระบบใช่หรือไม่?')) {
+      return;
+    }
+    try {
+      await api.syncLogout();
+      toast.success('ออกจากระบบเรียบร้อยแล้ว');
+      setConnected(false);
+    } catch (err) {
+      toast.error(String(err));
+    }
+  }
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-background md:flex-row">
@@ -145,6 +165,7 @@ export default function App() {
         syncStatus={syncStatus}
         activeShift={activeShift}
         onOpenShiftModal={() => setShiftModalOpen(true)}
+        onRequestLogout={handleRequestLogout}
         onSyncNow={() => api.syncNow().catch(() => {})}
         version={version}
         updateAvailable={updateAvailable}
@@ -168,17 +189,25 @@ export default function App() {
             products={products}
             settings={settings}
             loggedInUser={syncStatus?.username || ''}
+            canDelete={syncStatus?.account_role !== 'staff'}
             readOnly={readOnly}
             onRefresh={loadData}
             onPreview={setPreview}
           />
         )}
         {page === 'products' && (
-          <ProductsPage products={products} readOnly={readOnly} onRefresh={loadData} />
+          <ProductsPage
+            products={products}
+            canDelete={syncStatus?.account_role !== 'staff'}
+            readOnly={readOnly}
+            onRefresh={loadData}
+          />
         )}
         {page === 'history' && (
           <HistoryPage
             settings={settings}
+            isStaff={isStaff}
+            canVoid={!isStaff}
             readOnly={readOnly}
             onRefresh={loadData}
             onPreview={setPreview}
@@ -189,10 +218,12 @@ export default function App() {
             settings={settings}
             staffList={staffList}
             username={syncStatus?.username || ''}
+            accountRole={syncStatus?.account_role || ''}
             activeShift={activeShift}
             license={syncStatus?.license || null}
             onRefresh={loadData}
             onOpenShiftModal={() => setShiftModalOpen(true)}
+            onRequestLogout={handleRequestLogout}
             onPreview={setPreview}
             onCheckUpdate={() => checkForUpdate(false)}
           />

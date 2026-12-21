@@ -981,10 +981,71 @@ async function adminStock(env, url, who) {
   const scopeIds = resolveScopeIds(who, url.searchParams.get('shop'));
   const sf = inClause('shop_id', scopeIds);
   const [products, stock] = await env.DB.batch([
-    env.DB.prepare(`SELECT id, shop_id, name, size, unit, price, min_qty, active, sort_order FROM products WHERE 1 = 1${sf.sql}`).bind(...sf.args),
+    env.DB.prepare(`SELECT id, shop_id, name, size, unit, price, min_qty, active, sort_order FROM products WHERE active >= 0${sf.sql}`).bind(...sf.args),
     env.DB.prepare(`SELECT shop_id, product_id, SUM(qty) AS qty FROM movements WHERE 1 = 1${sf.sql} GROUP BY shop_id, product_id`).bind(...sf.args),
   ]);
   return json({ ok: true, products: products.results, stock: stock.results });
+}
+
+async function adminDeleteProduct(env, id, who) {
+  const prod = await env.DB.prepare('SELECT id, shop_id, name FROM products WHERE id = ?').bind(id).first();
+  if (!prod) return fail(404, 'ไม่พบสินค้านี้');
+  if (who?.allowedShopIds && !who.allowedShopIds.has(prod.shop_id)) {
+    return fail(403, 'ไม่มีสิทธิ์ลบสินค้านี้');
+  }
+  const nowIso = new Date().toISOString();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE counter SET v = v + 1 WHERE k = 'seq'"),
+    env.DB.prepare(
+      `UPDATE products SET active = -1, updated_at = ?, seq = (SELECT v FROM counter WHERE k = 'seq') * ${SEQ_SPAN} WHERE id = ?`
+    ).bind(nowIso, id),
+  ]);
+  return json({ ok: true, id });
+}
+
+async function adminListMovements(env, url, who) {
+  const scopeIds = resolveScopeIds(who, url.searchParams.get('shop'));
+  const sf = inClause('m.shop_id', scopeIds);
+  const limit = Math.max(1, Math.min(200, parseInt(url.searchParams.get('limit'), 10) || 50));
+  const { results } = await env.DB.prepare(
+    `SELECT m.id, m.shop_id, s.code AS shop_code, s.name AS shop_name,
+            m.doc_no, m.type, m.product_id, m.qty, m.balance_after, m.person, m.note, m.created_at,
+            COALESCE(p.name, '') AS name, COALESCE(p.size, '') AS size, COALESCE(p.unit, 'ใบ') AS unit
+     FROM movements m
+     LEFT JOIN products p ON p.id = m.product_id
+     LEFT JOIN shops s ON s.id = m.shop_id
+     WHERE m.type IN ('IN', 'OUT', 'ADJUST')${sf.sql}
+     ORDER BY m.created_at DESC
+     LIMIT ?`
+  ).bind(...sf.args, limit).all();
+  return json({ ok: true, movements: results || [] });
+}
+
+async function adminDeleteMovement(env, id, who) {
+  const mv = await env.DB.prepare('SELECT id, shop_id, type FROM movements WHERE id = ?').bind(id).first();
+  if (!mv) return fail(404, 'ไม่พบรายการความเคลื่อนไหวนี้');
+  if (who?.allowedShopIds && !who.allowedShopIds.has(mv.shop_id)) {
+    return fail(403, 'ไม่มีสิทธิ์ลบรายการนี้');
+  }
+  if (!['IN', 'OUT', 'ADJUST'].includes(mv.type)) {
+    return fail(400, 'ลบได้เฉพาะรายการรับเข้า / เบิกออก / ปรับสต๊อกเท่านั้น (รายการขายให้ยกเลิกที่หน้าบิล)');
+  }
+  await env.DB.prepare('DELETE FROM movements WHERE id = ?').bind(id).run();
+  return json({ ok: true, id });
+}
+
+async function deviceDeleteMovement(env, id, shop) {
+  if (shop.device_role === 'staff') {
+    return fail(403, 'เฉพาะเจ้าของร้านเท่านั้นที่ลบความเคลื่อนไหวสต๊อกได้');
+  }
+  const mv = await env.DB.prepare('SELECT id, shop_id, type FROM movements WHERE id = ? AND shop_id = ?')
+    .bind(id, shop.id).first();
+  if (!mv) return json({ ok: true, id }); // ถ้ายังไม่เคยซิงค์ขึ้น server ก็ถือว่าลบสำเร็จ
+  if (!['IN', 'OUT', 'ADJUST'].includes(mv.type)) {
+    return fail(400, 'ลบได้เฉพาะรายการรับเข้า / เบิกออก / ปรับสต๊อกเท่านั้น');
+  }
+  await env.DB.prepare('DELETE FROM movements WHERE id = ? AND shop_id = ?').bind(id, shop.id).run();
+  return json({ ok: true, id });
 }
 
 async function adminSales(env, url, who) {
@@ -1119,6 +1180,11 @@ async function route(req, env) {
         if (path === '/api/admin/shops' && req.method === 'GET') return adminListShops(env, who);
         if (req.method === 'GET' && path === '/api/admin/summary') return adminSummary(env, url, who);
         if (req.method === 'GET' && path === '/api/admin/stock') return adminStock(env, url, who);
+        const dp = path.match(/^\/api\/admin\/products\/([A-Za-z0-9-]+)$/);
+        if (dp && req.method === 'DELETE') return adminDeleteProduct(env, dp[1], who);
+        if (req.method === 'GET' && path === '/api/admin/movements') return adminListMovements(env, url, who);
+        const dm = path.match(/^\/api\/admin\/movements\/([A-Za-z0-9-]+)$/);
+        if (dm && req.method === 'DELETE') return adminDeleteMovement(env, dm[1], who);
         if (req.method === 'GET' && path === '/api/admin/sales') return adminSales(env, url, who);
         const si = path.match(/^\/api\/admin\/sales\/([A-Za-z0-9-]+)\/items$/);
         if (si && req.method === 'GET') return adminSaleItems(env, si[1], who);
@@ -1170,6 +1236,8 @@ async function route(req, env) {
       if (path === '/api/license/redeem' && req.method === 'POST') return redeemLicense(req, env, shop);
       if (path === '/api/push' && req.method === 'POST') return push(req, env, shop);
       if (path === '/api/pull' && req.method === 'POST') return pull(req, env, shop);
+      const dmv = path.match(/^\/api\/movements\/([A-Za-z0-9-]+)$/);
+      if (dmv && req.method === 'DELETE') return deviceDeleteMovement(env, dmv[1], shop);
       return fail(404, 'not found');
     }
 }

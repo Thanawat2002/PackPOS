@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Download, Eye, PlusCircle, Printer, RefreshCw } from 'lucide-react';
+import { Download, Eye, PlusCircle, Printer, RefreshCw, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -23,6 +23,7 @@ interface StockPageProps {
   products: Product[];
   settings: SettingsMap;
   loggedInUser: string;
+  canDelete: boolean;
   readOnly: boolean;
   onRefresh: () => void;
   onPreview: (preview: { title: string; html: string }) => void;
@@ -32,6 +33,7 @@ export function StockPage({
   products,
   settings,
   loggedInUser,
+  canDelete,
   readOnly,
   onRefresh,
   onPreview,
@@ -72,6 +74,21 @@ export function StockPage({
       setProductId(activeProducts[0].id);
     }
   }, [productId, activeProducts]);
+
+  async function handleDeleteMove(m: Movement) {
+    const label = `${MOVE_TYPE_TH[m.type] || m.type} ${m.name} ${m.size || ''} (${m.qty > 0 ? `+${m.qty}` : m.qty} ${m.unit})`;
+    if (!window.confirm(`ลบรายการ "${m.doc_no}" (${label})?\nระบบจะคำนวณสต๊อกคงเหลือใหม่ให้อัตโนมัติ`)) {
+      return;
+    }
+    try {
+      await api.deleteMovement(m.id);
+      toast.success(`ลบรายการ ${m.doc_no} แล้ว`);
+      loadMoves();
+      onRefresh();
+    } catch (err) {
+      toast.error(String(err));
+    }
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -296,6 +313,18 @@ export function StockPage({
                     <Eye className="h-3 w-3" />
                     ดู
                   </Button>
+                  {canDelete && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 rounded-lg text-red-600 hover:bg-red-50 hover:text-red-700"
+                      title="ลบรายการ"
+                      disabled={readOnly}
+                      onClick={() => handleDeleteMove(m)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
                 </div>
               )}
             </div>
@@ -381,6 +410,18 @@ export function StockPage({
                           >
                             <Printer className="h-3.5 w-3.5" />
                           </Button>
+                          {canDelete && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 text-red-600 hover:bg-red-50 hover:text-red-700"
+                              title="ลบรายการ"
+                              disabled={readOnly}
+                              onClick={() => handleDeleteMove(m)}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
                         </div>
                       )}
                     </TableCell>

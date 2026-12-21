@@ -579,7 +579,7 @@ impl Db {
     // ---------- products ----------
     pub fn list_products(&self, include_inactive: bool) -> Result<Vec<Product>, String> {
         let sql = if include_inactive {
-            "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,updated_at FROM products ORDER BY name, size"
+            "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,updated_at FROM products WHERE active >= 0 ORDER BY name, size"
         } else {
             "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,updated_at FROM products WHERE active = 1 ORDER BY name, size"
         };
@@ -646,6 +646,44 @@ impl Db {
             )
             .map_err(|e| e.to_string())?;
         self.enqueue("products", id)?;
+        Ok(())
+    }
+
+    pub fn delete_product(&self, id: &str) -> Result<(), String> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE products SET active = -1, updated_at = ?1 WHERE id = ?2 AND active >= 0",
+                params![now_iso(), id],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed == 0 {
+            return Err("ไม่พบสินค้านี้".to_string());
+        }
+        self.enqueue("products", id)?;
+        Ok(())
+    }
+
+    pub fn delete_movement(&self, id: &str) -> Result<(), String> {
+        let kind: Option<String> = self
+            .conn
+            .query_row("SELECT type FROM movements WHERE id = ?1", [id], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let kind = kind.ok_or_else(|| "ไม่พบรายการความเคลื่อนไหวนี้".to_string())?;
+        if !matches!(kind.as_str(), "IN" | "OUT" | "ADJUST") {
+            return Err(
+                "ลบได้เฉพาะรายการรับเข้า / เบิกออก / ปรับสต๊อกเท่านั้น (รายการขายให้ยกเลิกที่หน้าบิล)"
+                    .to_string(),
+            );
+        }
+        self.conn
+            .execute("DELETE FROM movements WHERE id = ?1", [id])
+            .map_err(|e| e.to_string())?;
+        self.conn
+            .execute("DELETE FROM outbox WHERE tbl = 'movements' AND row_id = ?1", [id])
+            .map_err(|e| e.to_string())?;
+        self.recompute_stock()?;
         Ok(())
     }
 
