@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -48,10 +49,16 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
   const [shBusy, setShBusy] = useState(false);
 
   // Create account form
-  const [accShop, setAccShop] = useState('');
+  const [accShops, setAccShops] = useState<string[]>([]);
   const [accUser, setAccUser] = useState('');
   const [accPass, setAccPass] = useState('');
   const [accBusy, setAccBusy] = useState(false);
+
+  // Edit account shops dialog
+  const [editShopsUser, setEditShopsUser] = useState('');
+  const [editShopCodes, setEditShopCodes] = useState<string[]>([]);
+  const [editShopsBusy, setEditShopsBusy] = useState(false);
+  const [editShopsErr, setEditShopsErr] = useState('');
 
   // Create license key form
   const [keyPlan, setKeyPlan] = useState<PlanType>('MONTHLY');
@@ -82,7 +89,10 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
     try {
       const list = await reloadShops();
       if (list.length) {
-        setAccShop((cur) => (list.some((s) => s.code === cur) ? cur : list[0].code));
+        setAccShops((cur) => {
+          const valid = cur.filter((c) => list.some((s) => s.code === c));
+          return valid.length ? valid : [list[0].code];
+        });
       }
       await Promise.all([loadAccounts(), loadLicenses()]);
     } catch {
@@ -134,24 +144,58 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
 
   async function handleCreateAccount(e: FormEvent) {
     e.preventDefault();
+    if (!accShops.length) {
+      toast.error('กรุณาเลือกอย่างน้อย 1 ร้าน');
+      return;
+    }
     setAccBusy(true);
     try {
-      const d = await api<{ ok: true; username: string; shop: Shop }>('/accounts', {
+      const d = await api<{ ok: true; username: string; shops: Shop[] }>('/accounts', {
         method: 'POST',
         body: JSON.stringify({
-          shop_code: accShop,
+          shop_codes: accShops,
           username: accUser.trim(),
           password: accPass,
         }),
       });
       setAccUser('');
       setAccPass('');
-      toast.success(`สร้างบัญชี ${d.username} ให้สาขา ${d.shop.name} แล้ว`);
+      toast.success(`สร้างบัญชี ${d.username} (${d.shops.length} ร้าน) แล้ว`);
       await loadAccounts();
     } catch {
       // handled by api()
     } finally {
       setAccBusy(false);
+    }
+  }
+
+  function openEditShops(a: BranchAccount) {
+    setEditShopsUser(a.username);
+    const codes = a.shops?.length ? a.shops.map((s) => s.code) : a.shop_code ? [a.shop_code] : [];
+    setEditShopCodes(codes);
+    setEditShopsErr('');
+  }
+
+  async function handleSaveAccountShops(e: FormEvent) {
+    e.preventDefault();
+    if (!editShopCodes.length) {
+      setEditShopsErr('กรุณาเลือกอย่างน้อย 1 ร้าน');
+      return;
+    }
+    setEditShopsBusy(true);
+    setEditShopsErr('');
+    try {
+      await api(`/accounts/${encodeURIComponent(editShopsUser)}/shops`, {
+        method: 'POST',
+        body: JSON.stringify({ shop_codes: editShopCodes }),
+      });
+      toast.success(`อัปเดตร้านของ ${editShopsUser} แล้ว`);
+      setEditShopsUser('');
+      await loadAccounts();
+    } catch (err) {
+      setEditShopsErr(err instanceof Error ? err.message : 'บันทึกไม่สำเร็จ');
+    } finally {
+      setEditShopsBusy(false);
     }
   }
 
@@ -321,9 +365,9 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
 
       <Card>
         <CardHeader>
-          <CardTitle>บัญชีสาขา</CardTitle>
+          <CardTitle>บัญชีลูกค้า / ร้านค้า</CardTitle>
           <CardDescription>
-            ใช้เข้าสู่ระบบในโปรแกรม PackPOS ได้เฉพาะสาขาของบัญชีนั้น (เข้าหน้าเว็บเจ้าของไม่ได้)
+            1 บัญชีสามารถผูกได้หลายร้าน (เช่น Flash + ร้านกระท่อม) — ใช้เข้าทั้งโปรแกรม PackPOS และหน้าเว็บดูยอดขายเฉพาะร้านของตัวเอง
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -332,7 +376,7 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
               <TableHeader>
                 <TableRow>
                   <TableHead>ชื่อผู้ใช้</TableHead>
-                  <TableHead>สาขา</TableHead>
+                  <TableHead>ร้านที่เข้าถึงได้</TableHead>
                   <TableHead>สร้างเมื่อ</TableHead>
                   <TableHead>สถานะ</TableHead>
                   <TableHead />
@@ -341,13 +385,24 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
               <TableBody>
                 {accounts.map((a) => {
                   const locked = Boolean(a.locked_until && new Date(a.locked_until) > new Date());
+                  const list = a.shops?.length
+                    ? a.shops
+                    : a.shop_code
+                      ? [{ id: a.shop_code, code: a.shop_code, name: a.shop_name }]
+                      : [];
                   return (
                     <TableRow key={a.username}>
                       <TableCell>
                         <b>{a.username}</b>
                       </TableCell>
                       <TableCell>
-                        {a.shop_name} ({a.shop_code})
+                        <div className="flex flex-wrap gap-1">
+                          {list.map((s) => (
+                            <Badge key={s.code} variant="off">
+                              {s.name} ({s.code})
+                            </Badge>
+                          ))}
+                        </div>
                       </TableCell>
                       <TableCell>{(a.created_at || '').slice(0, 10)}</TableCell>
                       <TableCell>
@@ -358,6 +413,9 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
                         )}
                       </TableCell>
                       <TableCell className="space-x-1.5 text-right">
+                        <Button variant="outline" size="sm" onClick={() => openEditShops(a)}>
+                          จัดการร้าน
+                        </Button>
                         <Button
                           variant="outline"
                           size="sm"
@@ -383,25 +441,39 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
               </TableBody>
             </Table>
           ) : (
-            <div className="py-6 text-center text-sm text-muted-foreground">ยังไม่มีบัญชีสาขา</div>
+            <div className="py-6 text-center text-sm text-muted-foreground">ยังไม่มีบัญชีลูกค้า</div>
           )}
 
-          <form className="mt-4 flex flex-wrap items-end gap-2.5" onSubmit={handleCreateAccount}>
-            <label className="grid gap-1 text-xs font-medium text-slate-600">
-              สาขา
-              <Select
-                value={accShop}
-                onChange={(e) => setAccShop(e.target.value)}
-                required
-                className="w-52"
-              >
-                {shops.map((s) => (
-                  <option key={s.code} value={s.code}>
-                    {s.name} ({s.code})
-                  </option>
-                ))}
-              </Select>
-            </label>
+          <form className="mt-4 space-y-3 border-t border-border pt-4" onSubmit={handleCreateAccount}>
+            <div>
+              <div className="mb-1.5 text-xs font-medium text-slate-600">
+                เลือกร้านที่บัญชีนี้เข้าถึงได้ (เลือกได้หลายร้าน)
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {shops.map((s) => {
+                  const checked = accShops.includes(s.code);
+                  return (
+                    <label
+                      key={s.code}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs hover:bg-secondary"
+                    >
+                      <Checkbox
+                        checked={checked}
+                        onCheckedChange={(v) =>
+                          setAccShops((cur) =>
+                            v ? [...new Set([...cur, s.code])] : cur.filter((c) => c !== s.code)
+                          )
+                        }
+                      />
+                      <span>
+                        {s.name} ({s.code})
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-end gap-2.5">
             <label className="grid gap-1 text-xs font-medium text-slate-600">
               ชื่อผู้ใช้ (a-z 0-9 _ . -)
               <Input
@@ -431,6 +503,7 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
             <Button type="submit" disabled={accBusy || !shops.length}>
               สร้างบัญชี
             </Button>
+            </div>
           </form>
         </CardContent>
       </Card>
@@ -717,6 +790,50 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
               </form>
             </>
           )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(editShopsUser)} onOpenChange={(open) => !open && setEditShopsUser('')}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>จัดการร้านค้าของ {editShopsUser}</DialogTitle>
+            <DialogDescription>
+              ติ๊กเลือกร้านที่บัญชีนี้สามารถเข้าใช้งานได้ (อย่างน้อย 1 ร้าน)
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveAccountShops} className="grid gap-3">
+            <div className="grid gap-2">
+              {shops.map((s) => {
+                const checked = editShopCodes.includes(s.code);
+                return (
+                  <label
+                    key={s.code}
+                    className="flex cursor-pointer items-center gap-2.5 rounded-md border border-border px-3 py-2 text-sm hover:bg-secondary"
+                  >
+                    <Checkbox
+                      checked={checked}
+                      onCheckedChange={(v) =>
+                        setEditShopCodes((cur) =>
+                          v ? [...new Set([...cur, s.code])] : cur.filter((c) => c !== s.code)
+                        )
+                      }
+                    />
+                    <span className="font-medium">{s.name}</span>
+                    <span className="text-xs text-muted-foreground">({s.code})</span>
+                  </label>
+                );
+              })}
+            </div>
+            {editShopsErr && <div className="text-sm text-red-700">{editShopsErr}</div>}
+            <div className="mt-1 flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setEditShopsUser('')}>
+                ยกเลิก
+              </Button>
+              <Button type="submit" disabled={editShopsBusy}>
+                บันทึก
+              </Button>
+            </div>
+          </form>
         </DialogContent>
       </Dialog>
 

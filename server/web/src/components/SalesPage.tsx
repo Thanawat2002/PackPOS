@@ -21,12 +21,14 @@ import type { ApiFn, Sale, SaleItem, Shop } from '@/types';
 interface SalesPageProps {
   api: ApiFn;
   shops: Shop[];
+  forcedShopId?: string | null;
   ensureShops: () => Promise<Shop[]>;
 }
 
-export function SalesPage({ api, shops, ensureShops }: SalesPageProps) {
+export function SalesPage({ api, shops, forcedShopId, ensureShops }: SalesPageProps) {
   const today = bkkDay();
   const [shop, setShop] = useState('');
+  const effectiveShop = forcedShopId || shop;
   const [from, setFrom] = useState(() => addDays(today, -6));
   const [to, setTo] = useState(today);
   const [status, setStatus] = useState('');
@@ -49,7 +51,7 @@ export function SalesPage({ api, shops, ensureShops }: SalesPageProps) {
     setLoading(true);
     try {
       await ensureShops();
-      const params = new URLSearchParams({ from, to, shop, status });
+      const params = new URLSearchParams({ from, to, shop: effectiveShop, status });
       const d = await api<{ ok: true; sales: Sale[]; truncated?: boolean }>('/sales?' + params);
       setSales(d.sales);
       setTruncated(Boolean(d.truncated));
@@ -59,7 +61,7 @@ export function SalesPage({ api, shops, ensureShops }: SalesPageProps) {
     } finally {
       setLoading(false);
     }
-  }, [api, ensureShops, from, to, shop, status]);
+  }, [api, ensureShops, from, to, effectiveShop, status]);
 
   useEffect(() => {
     load();
@@ -97,14 +99,16 @@ export function SalesPage({ api, shops, ensureShops }: SalesPageProps) {
   return (
     <section className={cn('space-y-4', loading && 'pointer-events-none opacity-60')}>
       <div className="flex flex-wrap items-center gap-2">
-        <Select value={shop} onChange={(e) => setShop(e.target.value)}>
-          <option value="">ทุกสาขา</option>
-          {shops.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name} ({s.code})
-            </option>
-          ))}
-        </Select>
+        {!forcedShopId && shops.length > 1 && (
+          <Select value={shop} onChange={(e) => setShop(e.target.value)}>
+            <option value="">ทุกสาขา</option>
+            {shops.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name} ({s.code})
+              </option>
+            ))}
+          </Select>
+        )}
         <Input
           type="date"
           value={from}

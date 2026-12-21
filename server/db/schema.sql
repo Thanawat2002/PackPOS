@@ -18,6 +18,7 @@ INSERT OR IGNORE INTO counter (k, v) VALUES ('seq', 0);
 
 CREATE TABLE IF NOT EXISTS products (
   id TEXT PRIMARY KEY,
+  shop_id TEXT NOT NULL DEFAULT '',
   name TEXT NOT NULL,
   size TEXT NOT NULL DEFAULT '',
   unit TEXT NOT NULL DEFAULT 'ใบ',
@@ -30,6 +31,7 @@ CREATE TABLE IF NOT EXISTS products (
   seq INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_products_seq ON products(seq);
+CREATE INDEX IF NOT EXISTS idx_products_shop_seq ON products(shop_id, seq);
 CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode);
 
 CREATE TABLE IF NOT EXISTS shop_settings (
@@ -100,12 +102,23 @@ CREATE INDEX IF NOT EXISTS idx_movements_stock ON movements(shop_id, product_id)
 CREATE TABLE IF NOT EXISTS admin_users (
   username TEXT PRIMARY KEY,
   pass_hash TEXT NOT NULL,          -- pbkdf2$<iter>$<salt hex>$<hash hex>
-  shop_id TEXT,                     -- ว่าง = เจ้าของ, มีค่า = บัญชีของสาขานั้น
+  shop_id TEXT,                     -- ว่าง = แอดมินระบบ, มีค่า = บัญชีลูกค้า/พนักงาน (ใช้ร่วมกับ user_shops)
+  parent_username TEXT NOT NULL DEFAULT '', -- ว่าง = แอดมินหรือเจ้าของร้าน, มีค่า = พนักงานที่สร้างโดยเจ้าของร้านนั้น
   failed_count INTEGER NOT NULL DEFAULT 0,
   locked_until TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_admin_users_parent ON admin_users(parent_username);
+
+-- สิทธิ์ผูกบัญชีลูกค้ากับหลายร้าน (many-to-many)
+CREATE TABLE IF NOT EXISTS user_shops (
+  username TEXT NOT NULL,
+  shop_id TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (username, shop_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_shops_shop ON user_shops(shop_id);
 
 CREATE TABLE IF NOT EXISTS admin_sessions (
   token_hash TEXT PRIMARY KEY,      -- sha256 ของ session token

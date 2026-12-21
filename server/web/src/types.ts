@@ -1,6 +1,23 @@
 export type PlanType = 'TRIAL' | 'MONTHLY' | 'YEARLY' | 'LIFETIME' | 'SUSPENDED';
 
-export type PageId = 'overview' | 'stock' | 'sales' | 'shops';
+export type UserRole = 'admin' | 'shop';
+
+export interface ShopBrief {
+  id: string;
+  code: string;
+  name: string;
+}
+
+export interface MeResponse {
+  ok: true;
+  username: string;
+  role: UserRole;
+  shop_id: string | null;
+  shop: ShopBrief | null;
+  shops: ShopBrief[];
+}
+
+export type PageId = 'overview' | 'stock' | 'sales' | 'staff' | 'shops';
 
 export type RangeId = 'today' | 'yesterday' | '7' | '30' | 'month';
 
@@ -45,6 +62,7 @@ export interface SummaryResponse {
 
 export interface Product {
   id: string;
+  shop_id?: string;
   name: string;
   size: string;
   unit: string;
@@ -96,6 +114,7 @@ export interface BranchAccount {
   username: string;
   shop_code: string;
   shop_name: string;
+  shops?: ShopBrief[];
   created_at: string;
   locked_until?: string | null;
 }

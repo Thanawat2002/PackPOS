@@ -20,10 +20,11 @@ import type { ApiFn, Shop, StockResponse } from '@/types';
 interface StockPageProps {
   api: ApiFn;
   shops: Shop[];
+  forcedShopId?: string | null;
   ensureShops: () => Promise<Shop[]>;
 }
 
-export function StockPage({ api, shops, ensureShops }: StockPageProps) {
+export function StockPage({ api, shops, forcedShopId, ensureShops }: StockPageProps) {
   const [stockData, setStockData] = useState<StockResponse | null>(null);
   const [search, setSearch] = useState('');
   const [onlyLow, setOnlyLow] = useState(false);
@@ -34,14 +35,15 @@ export function StockPage({ api, shops, ensureShops }: StockPageProps) {
     setLoading(true);
     try {
       await ensureShops();
-      const d = await api<StockResponse>('/stock');
+      const q = forcedShopId ? `?shop=${encodeURIComponent(forcedShopId)}` : '';
+      const d = await api<StockResponse>('/stock' + q);
       setStockData(d);
     } catch {
       // handled by api()
     } finally {
       setLoading(false);
     }
-  }, [api, ensureShops]);
+  }, [api, ensureShops, forcedShopId]);
 
   useEffect(() => {
     load();

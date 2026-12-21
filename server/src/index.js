@@ -9,8 +9,8 @@
 // ต้องตรงกับ COLUMNS / SYNC_TABLES ฝั่งโปรแกรม (db.js)
 const TABLES = {
   products: {
-    mode: 'lww', scoped: false, key: ['id'],
-    cols: ['id', 'name', 'size', 'unit', 'price', 'sort_order', 'min_qty', 'active', 'barcode', 'updated_at'],
+    mode: 'lww', scoped: true, key: ['id'],
+    cols: ['id', 'shop_id', 'name', 'size', 'unit', 'price', 'sort_order', 'min_qty', 'active', 'barcode', 'updated_at'],
   },
   shop_settings: {
     mode: 'lww', scoped: true, key: ['shop_id', 'key'],
@@ -121,7 +121,7 @@ async function touchShop(env, shop) {
  * - lww: แทนที่เมื่อ updated_at ใหม่กว่า และต้องเป็นแถวของร้านเดียวกัน
  * - append: มีอยู่แล้วไม่แตะ
  */
-const COL_DEFAULT_SQL = { discount: '0', note: "''" };
+const COL_DEFAULT_SQL = { discount: '0', note: "''", barcode: "''" };
 function upsertSql(name) {
   const t = TABLES[name];
   const select = t.cols.map((c) => {
@@ -264,12 +264,33 @@ async function checkCredentialsInner(env, username, password) {
   return user;
 }
 
+async function getUserShops(env, username) {
+  const { results } = await env.DB.prepare(
+    `SELECT s.id, s.code, s.name
+     FROM user_shops us JOIN shops s ON s.id = us.shop_id
+     WHERE us.username = ?
+     ORDER BY s.code`
+  ).bind(username).all();
+  return results || [];
+}
+
 async function adminLogin(req, env) {
   const body = await req.json().catch(() => ({}));
   const username = String(body.username || '').trim().toLowerCase();
   const { error, user } = await checkCredentials(env, username, String(body.password || ''));
   if (error) return error;
-  if (user.shop_id) return fail(403, 'บัญชีนี้เป็นบัญชีของสาขา ใช้เชื่อมเครื่องในโปรแกรมเท่านั้น เข้าหน้าเจ้าของไม่ได้');
+  if (user.parent_username) {
+    return fail(403, 'บัญชีพนักงานใช้สำหรับเข้าสู่ระบบในโปรแกรม PackPOS เท่านั้น');
+  }
+  let allowedShops = null;
+  if (user.shop_id) {
+    allowedShops = await getUserShops(env, username);
+    if (!allowedShops.length) {
+      const fallback = await env.DB.prepare('SELECT id, code, name FROM shops WHERE id = ?').bind(user.shop_id).first();
+      if (fallback) allowedShops = [fallback];
+    }
+    if (!allowedShops.length) return fail(403, 'ไม่พบข้อมูลร้านค้าของบัญชีนี้');
+  }
   const now = new Date();
   const token = randomToken();
   const expires = new Date(now.getTime() + SESSION_DAYS * 86400000).toISOString();
@@ -278,12 +299,22 @@ async function adminLogin(req, env) {
     env.DB.prepare('INSERT INTO admin_sessions (token_hash, username, expires_at, created_at) VALUES (?, ?, ?, ?)')
       .bind(await sha256(token), username, expires, now.toISOString()),
   ]);
-  return json({ ok: true, token, username, expires_at: expires });
+  const primaryShop = allowedShops?.[0] || null;
+  return json({
+    ok: true,
+    token,
+    username,
+    expires_at: expires,
+    role: allowedShops ? 'shop' : 'admin',
+    shop_id: primaryShop ? primaryShop.id : null,
+    shop: primaryShop,
+    shops: allowedShops || [],
+  });
 }
 
 /**
- * เชื่อมเครื่องหน้าร้านด้วยบัญชีเจ้าของ
- * - ไม่ส่ง shop_code → คืนรายชื่อสาขาให้เลือก
+ * เชื่อมเครื่องหน้าร้านด้วยบัญชีเจ้าของหรือบัญชีลูกค้า
+ * - ไม่ส่ง shop_code → คืนรายชื่อร้านที่บัญชีนี้มีสิทธิ์ให้เลือก
  * - ส่ง shop_code + device_id → ออกกุญแจเครื่องใหม่ + เลขเครื่อง (เครื่องเดิมได้เลขเดิม)
  */
 async function deviceLogin(req, env) {
@@ -294,17 +325,26 @@ async function deviceLogin(req, env) {
 
   const code = String(body.shop_code || '').trim().toUpperCase();
   if (!code) {
-    // บัญชีสาขาเห็นแค่สาขาของตัวเอง
-    const { results } = user.shop_id
-      ? await env.DB.prepare('SELECT code, name FROM shops WHERE id = ?').bind(user.shop_id).all()
-      : await env.DB.prepare('SELECT code, name FROM shops ORDER BY code').all();
+    if (user.shop_id) {
+      let allowed = await getUserShops(env, username);
+      if (!allowed.length) {
+        const fb = await env.DB.prepare('SELECT id, code, name FROM shops WHERE id = ?').bind(user.shop_id).first();
+        if (fb) allowed = [fb];
+      }
+      return json({ ok: true, shops: allowed });
+    }
+    const { results } = await env.DB.prepare('SELECT id, code, name FROM shops ORDER BY code').all();
     return json({ ok: true, shops: results });
   }
   const deviceId = String(body.device_id || '').trim();
   if (!/^[A-Za-z0-9-]{8,64}$/.test(deviceId)) return fail(400, 'device_id ไม่ถูกต้อง');
   const shop = await env.DB.prepare('SELECT id, code, name, plan, expires_at, max_devices FROM shops WHERE code = ?').bind(code).first();
   if (!shop) return fail(404, `ไม่พบสาขา ${code}`);
-  if (user.shop_id && user.shop_id !== shop.id) return fail(403, 'บัญชีนี้เชื่อมได้เฉพาะสาขาของตัวเอง');
+  if (user.shop_id) {
+    const allowed = await getUserShops(env, username);
+    const ok = allowed.length ? allowed.some((s) => s.id === shop.id) : user.shop_id === shop.id;
+    if (!ok) return fail(403, 'บัญชีนี้ไม่มีสิทธิ์เชื่อมต่อร้านนี้');
+  }
 
   const token = randomToken();
   const hash = await sha256(token);
@@ -335,15 +375,39 @@ async function deviceLogin(req, env) {
   return json({ ok: true, token, device_no: deviceNo, shop: { id: shop.id, code: shop.code, name: shop.name }, license: licensePayload(shop) });
 }
 
-// คืนชื่อผู้ใช้ ('' = เข้าด้วย ADMIN_TOKEN) หรือ null ถ้าไม่มีสิทธิ์
+// คืนข้อมูลผู้ใช้ ('' = เข้าด้วย ADMIN_TOKEN) หรือ null ถ้าไม่มีสิทธิ์
 async function authAdmin(req, env) {
   const token = bearer(req);
   if (!token) return null;
-  if (env.ADMIN_TOKEN && safeEqual(token, env.ADMIN_TOKEN)) return { username: '', session: null };
+  if (env.ADMIN_TOKEN && safeEqual(token, env.ADMIN_TOKEN)) {
+    return { username: '', session: null, role: 'admin', shop_id: null, shop: null, shops: null, allowedShopIds: null };
+  }
   const hash = await sha256(token);
-  const s = await env.DB.prepare('SELECT username, expires_at FROM admin_sessions WHERE token_hash = ?').bind(hash).first();
-  if (!s || new Date(s.expires_at) < new Date()) return null;
-  return { username: s.username, session: hash };
+  const s = await env.DB.prepare(
+    `SELECT s.username, s.expires_at, u.shop_id, u.parent_username
+     FROM admin_sessions s
+     JOIN admin_users u ON u.username = s.username
+     WHERE s.token_hash = ?`
+  ).bind(hash).first();
+  if (!s || new Date(s.expires_at) < new Date() || s.parent_username) return null;
+  if (!s.shop_id) {
+    return { username: s.username, session: hash, role: 'admin', shop_id: null, shop: null, shops: null, allowedShopIds: null };
+  }
+  let allowedShops = await getUserShops(env, s.username);
+  if (!allowedShops.length) {
+    const fb = await env.DB.prepare('SELECT id, code, name FROM shops WHERE id = ?').bind(s.shop_id).first();
+    if (fb) allowedShops = [fb];
+  }
+  const primary = allowedShops[0] || null;
+  return {
+    username: s.username,
+    session: hash,
+    role: 'shop',
+    shop_id: primary ? primary.id : s.shop_id,
+    shop: primary,
+    shops: allowedShops,
+    allowedShopIds: new Set(allowedShops.map((x) => x.id)),
+  };
 }
 
 async function adminLogout(env, who) {
@@ -395,8 +459,12 @@ async function adminCreateShop(req, env) {
       .bind(id, code, name, await sha256(token), plan, expiresAt, maxDevices),
   ];
   if (acc) {
-    stmts.push(env.DB.prepare('INSERT INTO admin_users (username, pass_hash, shop_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
-      .bind(acc.username, await hashPassword(acc.password), id, now, now));
+    stmts.push(
+      env.DB.prepare('INSERT INTO admin_users (username, pass_hash, shop_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(acc.username, await hashPassword(acc.password), id, now, now),
+      env.DB.prepare('INSERT OR IGNORE INTO user_shops (username, shop_id, created_at) VALUES (?, ?, ?)')
+        .bind(acc.username, id, now)
+    );
   }
   try {
     await env.DB.batch(stmts);
@@ -423,24 +491,84 @@ async function validateAccount(env, body) {
 }
 
 async function adminListAccounts(env) {
-  const { results } = await env.DB.prepare(
-    `SELECT u.username, s.code AS shop_code, s.name AS shop_name, u.created_at, u.locked_until
-     FROM admin_users u JOIN shops s ON s.id = u.shop_id ORDER BY s.code, u.username`
-  ).all();
-  return json({ ok: true, accounts: results });
+  const [usersRes, linksRes] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT u.username, u.shop_id, u.parent_username, u.created_at, u.locked_until
+       FROM admin_users u WHERE u.shop_id IS NOT NULL AND u.parent_username = '' ORDER BY u.username`
+    ),
+    env.DB.prepare(
+      `SELECT us.username, s.id, s.code, s.name
+       FROM user_shops us JOIN shops s ON s.id = us.shop_id
+       ORDER BY s.code`
+    ),
+  ]);
+  const byUser = new Map();
+  for (const row of linksRes.results || []) {
+    if (!byUser.has(row.username)) byUser.set(row.username, []);
+    byUser.get(row.username).push({ id: row.id, code: row.code, name: row.name });
+  }
+  const accounts = (usersRes.results || []).map((u) => {
+    const shops = byUser.get(u.username) || [];
+    return {
+      username: u.username,
+      shop_code: shops[0]?.code || '',
+      shop_name: shops[0]?.name || '',
+      shops,
+      created_at: u.created_at,
+      locked_until: u.locked_until,
+    };
+  });
+  return json({ ok: true, accounts });
+}
+
+async function resolveShopCodes(env, body) {
+  const rawList = Array.isArray(body.shop_codes) && body.shop_codes.length
+    ? body.shop_codes
+    : body.shop_code
+      ? [body.shop_code]
+      : [];
+  const codes = [...new Set(rawList.map((c) => String(c || '').trim().toUpperCase()).filter(Boolean))];
+  if (!codes.length) return { error: fail(400, 'กรุณาเลือกอย่างน้อย 1 ร้าน') };
+  const placeholders = codes.map(() => '?').join(', ');
+  const { results } = await env.DB.prepare(`SELECT id, code, name FROM shops WHERE code IN (${placeholders}) ORDER BY code`)
+    .bind(...codes).all();
+  if ((results || []).length !== codes.length) return { error: fail(404, 'พบรหัสสาขาที่ไม่ถูกต้อง') };
+  return { shops: results };
 }
 
 async function adminCreateAccount(req, env) {
   const body = await req.json().catch(() => ({}));
-  const shop = await env.DB.prepare('SELECT id, code, name FROM shops WHERE code = ?')
-    .bind(String(body.shop_code || '').trim().toUpperCase()).first();
-  if (!shop) return fail(404, 'ไม่พบสาขา');
+  const { error: shopErr, shops } = await resolveShopCodes(env, body);
+  if (shopErr) return shopErr;
   const acc = await validateAccount(env, body);
   if (acc instanceof Response) return acc;
   const now = new Date().toISOString();
-  await env.DB.prepare('INSERT INTO admin_users (username, pass_hash, shop_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
-    .bind(acc.username, await hashPassword(acc.password), shop.id, now, now).run();
-  return json({ ok: true, username: acc.username, shop });
+  const stmts = [
+    env.DB.prepare('INSERT INTO admin_users (username, pass_hash, shop_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(acc.username, await hashPassword(acc.password), shops[0].id, now, now),
+    ...shops.map((s) =>
+      env.DB.prepare('INSERT OR IGNORE INTO user_shops (username, shop_id, created_at) VALUES (?, ?, ?)')
+        .bind(acc.username, s.id, now)
+    ),
+  ];
+  await env.DB.batch(stmts);
+  return json({ ok: true, username: acc.username, shop: shops[0], shops });
+}
+
+async function adminUpdateAccountShops(req, env, username) {
+  if (!(await shopAccount(env, username))) return fail(404, 'ไม่พบบัญชีลูกค้านี้');
+  const body = await req.json().catch(() => ({}));
+  const { error: shopErr, shops } = await resolveShopCodes(env, body);
+  if (shopErr) return shopErr;
+  const now = new Date().toISOString();
+  await env.DB.batch([
+    env.DB.prepare('UPDATE admin_users SET shop_id = ?, updated_at = ? WHERE username = ?').bind(shops[0].id, now, username),
+    env.DB.prepare('DELETE FROM user_shops WHERE username = ?').bind(username),
+    ...shops.map((s) =>
+      env.DB.prepare('INSERT INTO user_shops (username, shop_id, created_at) VALUES (?, ?, ?)').bind(username, s.id, now)
+    ),
+  ]);
+  return json({ ok: true, username, shops });
 }
 
 // แก้ได้เฉพาะบัญชีสาขา (บัญชีเจ้าของจัดการผ่าน scripts/add-admin.js)
@@ -460,7 +588,123 @@ async function adminResetAccountPassword(req, env, username) {
 
 async function adminDeleteAccount(env, username) {
   if (!(await shopAccount(env, username))) return fail(404, 'ไม่พบบัญชีสาขานี้');
-  await env.DB.prepare('DELETE FROM admin_users WHERE username = ?').bind(username).run();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM user_shops WHERE username = ?').bind(username),
+    env.DB.prepare('DELETE FROM admin_sessions WHERE username = ?').bind(username),
+    env.DB.prepare('DELETE FROM admin_users WHERE username = ?').bind(username),
+  ]);
+  return json({ ok: true });
+}
+
+// ---------- บัญชีพนักงาน (สร้างและจัดการโดยบัญชีลูกค้าเจ้าของร้าน) ----------
+async function ownedStaffAccount(env, who, username) {
+  if (who.role === 'admin') {
+    return env.DB.prepare("SELECT username, parent_username FROM admin_users WHERE username = ? AND parent_username != ''")
+      .bind(username).first();
+  }
+  return env.DB.prepare('SELECT username, parent_username FROM admin_users WHERE username = ? AND parent_username = ?')
+    .bind(username, who.username).first();
+}
+
+async function listStaffAccounts(env, who) {
+  const usersStmt = who.role === 'admin'
+    ? env.DB.prepare(
+        `SELECT username, shop_id, parent_username, created_at, locked_until
+         FROM admin_users WHERE parent_username != '' ORDER BY parent_username, username`
+      )
+    : env.DB.prepare(
+        `SELECT username, shop_id, parent_username, created_at, locked_until
+         FROM admin_users WHERE parent_username = ? ORDER BY username`
+      ).bind(who.username);
+  const [usersRes, linksRes] = await env.DB.batch([
+    usersStmt,
+    env.DB.prepare(
+      `SELECT us.username, s.id, s.code, s.name
+       FROM user_shops us JOIN shops s ON s.id = us.shop_id
+       ORDER BY s.code`
+    ),
+  ]);
+  const byUser = new Map();
+  for (const row of linksRes.results || []) {
+    if (!byUser.has(row.username)) byUser.set(row.username, []);
+    byUser.get(row.username).push({ id: row.id, code: row.code, name: row.name });
+  }
+  const staff = (usersRes.results || []).map((u) => {
+    const shops = (byUser.get(u.username) || []).filter(
+      (s) => !who.allowedShopIds || who.allowedShopIds.has(s.id)
+    );
+    return {
+      username: u.username,
+      parent_username: u.parent_username,
+      shop_code: shops[0]?.code || '',
+      shop_name: shops[0]?.name || '',
+      shops,
+      created_at: u.created_at,
+      locked_until: u.locked_until,
+    };
+  });
+  return json({ ok: true, staff });
+}
+
+async function createStaffAccount(req, env, who) {
+  if (!who.username) return fail(400, 'ต้องเข้าสู่ระบบด้วยชื่อผู้ใช้ก่อน');
+  const body = await req.json().catch(() => ({}));
+  const { error: shopErr, shops } = await resolveShopCodes(env, body);
+  if (shopErr) return shopErr;
+  if (who.allowedShopIds && shops.some((s) => !who.allowedShopIds.has(s.id))) {
+    return fail(403, 'คุณไม่มีสิทธิ์เพิ่มพนักงานให้ร้านนี้');
+  }
+  const acc = await validateAccount(env, body);
+  if (acc instanceof Response) return acc;
+  const now = new Date().toISOString();
+  await env.DB.batch([
+    env.DB.prepare(
+      'INSERT INTO admin_users (username, pass_hash, shop_id, parent_username, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).bind(acc.username, await hashPassword(acc.password), shops[0].id, who.username, now, now),
+    ...shops.map((s) =>
+      env.DB.prepare('INSERT OR IGNORE INTO user_shops (username, shop_id, created_at) VALUES (?, ?, ?)')
+        .bind(acc.username, s.id, now)
+    ),
+  ]);
+  return json({ ok: true, username: acc.username, shops });
+}
+
+async function updateStaffShops(req, env, who, username) {
+  if (!(await ownedStaffAccount(env, who, username))) return fail(404, 'ไม่พบบัญชีพนักงานนี้');
+  const body = await req.json().catch(() => ({}));
+  const { error: shopErr, shops } = await resolveShopCodes(env, body);
+  if (shopErr) return shopErr;
+  if (who.allowedShopIds && shops.some((s) => !who.allowedShopIds.has(s.id))) {
+    return fail(403, 'คุณไม่มีสิทธิ์กำหนดร้านนี้ให้พนักงาน');
+  }
+  const now = new Date().toISOString();
+  await env.DB.batch([
+    env.DB.prepare('UPDATE admin_users SET shop_id = ?, updated_at = ? WHERE username = ?').bind(shops[0].id, now, username),
+    env.DB.prepare('DELETE FROM user_shops WHERE username = ?').bind(username),
+    ...shops.map((s) =>
+      env.DB.prepare('INSERT INTO user_shops (username, shop_id, created_at) VALUES (?, ?, ?)').bind(username, s.id, now)
+    ),
+  ]);
+  return json({ ok: true, username, shops });
+}
+
+async function resetStaffPassword(req, env, who, username) {
+  if (!(await ownedStaffAccount(env, who, username))) return fail(404, 'ไม่พบบัญชีพนักงานนี้');
+  const body = await req.json().catch(() => ({}));
+  const password = String(body.password || '');
+  if (password.length < 8) return fail(400, 'รหัสผ่านต้องยาวอย่างน้อย 8 ตัว');
+  await env.DB.prepare('UPDATE admin_users SET pass_hash = ?, failed_count = 0, locked_until = NULL, updated_at = ? WHERE username = ?')
+    .bind(await hashPassword(password), new Date().toISOString(), username).run();
+  return json({ ok: true });
+}
+
+async function deleteStaffAccount(env, who, username) {
+  if (!(await ownedStaffAccount(env, who, username))) return fail(404, 'ไม่พบบัญชีพนักงานนี้');
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM user_shops WHERE username = ?').bind(username),
+    env.DB.prepare('DELETE FROM admin_sessions WHERE username = ?').bind(username),
+    env.DB.prepare('DELETE FROM admin_users WHERE username = ?').bind(username),
+  ]);
   return json({ ok: true });
 }
 
@@ -471,7 +715,37 @@ async function adminRotateToken(env, code) {
   return json({ ok: true, token });
 }
 
-async function adminListShops(env) {
+function resolveScopeIds(who, requestedShop) {
+  const reqId = (requestedShop || '').trim();
+  if (who?.allowedShopIds) {
+    if (reqId) {
+      if (!who.allowedShopIds.has(reqId)) throw Object.assign(new Error('ไม่มีสิทธิ์ดูข้อมูลร้านนี้'), { status: 403 });
+      return [reqId];
+    }
+    return [...who.allowedShopIds];
+  }
+  return reqId ? [reqId] : null;
+}
+
+function inClause(col, ids) {
+  if (!ids) return { sql: '', args: [] };
+  if (!ids.length) return { sql: ' AND 1 = 0', args: [] };
+  if (ids.length === 1) return { sql: ` AND ${col} = ?`, args: [ids[0]] };
+  return { sql: ` AND ${col} IN (${ids.map(() => '?').join(', ')})`, args: ids };
+}
+
+async function adminListShops(env, who) {
+  if (who?.allowedShopIds) {
+    const ids = [...who.allowedShopIds];
+    if (!ids.length) return json({ ok: true, shops: [] });
+    const ph = ids.map(() => '?').join(', ');
+    const { results } = await env.DB.prepare(
+      `SELECT s.id, s.code, s.name, s.plan, s.expires_at, s.max_devices, s.created_at, s.last_seen,
+        (SELECT COUNT(*) FROM devices d WHERE d.shop_id = s.id) AS device_count
+       FROM shops s WHERE s.id IN (${ph}) ORDER BY s.code`
+    ).bind(...ids).all();
+    return json({ ok: true, shops: results });
+  }
   const { results } = await env.DB.prepare(
     `SELECT s.id, s.code, s.name, s.plan, s.expires_at, s.max_devices, s.created_at, s.last_seen,
       (SELECT COUNT(*) FROM devices d WHERE d.shop_id = s.id) AS device_count
@@ -545,43 +819,44 @@ function range(url) {
   if (!DAY_RE.test(from || '') || !DAY_RE.test(to || '') || from > to) throw Object.assign(new Error('ช่วงวันที่ไม่ถูกต้อง'), { status: 400 });
   return { from, to, end: addDays(to, 1) };
 }
-const shopFilter = (url, col = 'shop_id') => {
-  const shop = url.searchParams.get('shop') || '';
-  return shop ? { sql: ` AND ${col} = ?`, args: [shop] } : { sql: '', args: [] };
-};
-
-async function adminSummary(env, url) {
+async function adminSummary(env, url, who) {
   const { from, to, end } = range(url);
   const chartFrom = [from, addDays(to, -13)].sort()[0]; // กราฟแสดงอย่างน้อย 14 วัน
-  const sf = shopFilter(url, 's.shop_id');
+  const scopeIds = resolveScopeIds(who, url.searchParams.get('shop'));
+  const sfShop = inClause('id', scopeIds);
+  const sfDaily = inClause('shop_id', scopeIds);
+  const sfTop = inClause('s.shop_id', scopeIds);
   const [shops, daily, top] = await env.DB.batch([
-    env.DB.prepare('SELECT id, code, name, created_at, last_seen FROM shops ORDER BY code'),
+    env.DB.prepare(`SELECT id, code, name, created_at, last_seen FROM shops WHERE 1 = 1${sfShop.sql} ORDER BY code`).bind(...sfShop.args),
     env.DB.prepare(`SELECT shop_id, substr(created_at, 1, 10) AS day,
         SUM(status = 'PAID') AS bills,
         COALESCE(SUM(CASE WHEN status = 'PAID' THEN total END), 0) AS total,
         COALESCE(SUM(CASE WHEN status = 'PAID' AND payment = 'CASH' THEN total END), 0) AS cash,
         COALESCE(SUM(CASE WHEN status = 'PAID' AND payment = 'TRANSFER' THEN total END), 0) AS transfer,
         SUM(status = 'VOID') AS voided
-      FROM sales WHERE created_at >= ? AND created_at < ? GROUP BY shop_id, day ORDER BY day`).bind(chartFrom, end),
+      FROM sales WHERE created_at >= ? AND created_at < ?${sfDaily.sql} GROUP BY shop_id, day ORDER BY day`).bind(chartFrom, end, ...sfDaily.args),
     env.DB.prepare(`SELECT i.product_id, i.name, i.size, i.unit, SUM(i.qty) AS qty, SUM(i.subtotal) AS revenue
       FROM sale_items i JOIN sales s ON s.id = i.sale_id
-      WHERE s.status = 'PAID' AND s.created_at >= ? AND s.created_at < ?${sf.sql}
-      GROUP BY i.product_id ORDER BY revenue DESC LIMIT 10`).bind(from, end, ...sf.args),
+      WHERE s.status = 'PAID' AND s.created_at >= ? AND s.created_at < ?${sfTop.sql}
+      GROUP BY i.product_id ORDER BY revenue DESC LIMIT 10`).bind(from, end, ...sfTop.args),
   ]);
   return json({ ok: true, from, to, chart_from: chartFrom, shops: shops.results, daily: daily.results, top: top.results });
 }
 
-async function adminStock(env) {
+async function adminStock(env, url, who) {
+  const scopeIds = resolveScopeIds(who, url.searchParams.get('shop'));
+  const sf = inClause('shop_id', scopeIds);
   const [products, stock] = await env.DB.batch([
-    env.DB.prepare('SELECT id, name, size, unit, price, min_qty, active, sort_order FROM products'),
-    env.DB.prepare('SELECT shop_id, product_id, SUM(qty) AS qty FROM movements GROUP BY shop_id, product_id'),
+    env.DB.prepare(`SELECT id, shop_id, name, size, unit, price, min_qty, active, sort_order FROM products WHERE 1 = 1${sf.sql}`).bind(...sf.args),
+    env.DB.prepare(`SELECT shop_id, product_id, SUM(qty) AS qty FROM movements WHERE 1 = 1${sf.sql} GROUP BY shop_id, product_id`).bind(...sf.args),
   ]);
   return json({ ok: true, products: products.results, stock: stock.results });
 }
 
-async function adminSales(env, url) {
+async function adminSales(env, url, who) {
   const { from, end } = range(url);
-  const sf = shopFilter(url);
+  const scopeIds = resolveScopeIds(who, url.searchParams.get('shop'));
+  const sf = inClause('shop_id', scopeIds);
   const status = url.searchParams.get('status') || '';
   const st = ['PAID', 'VOID'].includes(status) ? { sql: ' AND status = ?', args: [status] } : { sql: '', args: [] };
   const { results } = await env.DB.prepare(`SELECT id, shop_id, receipt_no, total, discount, note, paid, change, payment, status, void_reason, voided_at, staff, created_at
@@ -590,7 +865,11 @@ async function adminSales(env, url) {
   return json({ ok: true, sales: results, truncated: results.length === 1000 });
 }
 
-async function adminSaleItems(env, id) {
+async function adminSaleItems(env, id, who) {
+  if (who?.allowedShopIds) {
+    const row = await env.DB.prepare('SELECT shop_id FROM sales WHERE id = ?').bind(id).first();
+    if (!row || !who.allowedShopIds.has(row.shop_id)) return fail(403, 'ไม่มีสิทธิ์ดูรายการบิลนี้');
+  }
   const { results } = await env.DB.prepare('SELECT name, size, unit, price, qty, subtotal FROM sale_items WHERE sale_id = ? ORDER BY rowid').bind(id).all();
   return json({ ok: true, items: results });
 }
@@ -615,10 +894,26 @@ async function route(req, env) {
         if (path === '/api/admin/login' && req.method === 'POST') return adminLogin(req, env);
         const who = await authAdmin(req, env);
         if (!who) return fail(401, 'กรุณาเข้าสู่ระบบใหม่');
-        if (path === '/api/admin/me') return json({ ok: true, username: who.username });
+        if (path === '/api/admin/me') return json({ ok: true, username: who.username, role: who.role, shop_id: who.shop_id, shop: who.shop, shops: who.shops || [] });
         if (path === '/api/admin/logout' && req.method === 'POST') return adminLogout(env, who);
         if (path === '/api/admin/password' && req.method === 'POST') return adminChangePassword(req, env, who);
-        if (path === '/api/admin/shops' && req.method === 'GET') return adminListShops(env);
+        if (path === '/api/admin/shops' && req.method === 'GET') return adminListShops(env, who);
+        if (req.method === 'GET' && path === '/api/admin/summary') return adminSummary(env, url, who);
+        if (req.method === 'GET' && path === '/api/admin/stock') return adminStock(env, url, who);
+        if (req.method === 'GET' && path === '/api/admin/sales') return adminSales(env, url, who);
+        const si = path.match(/^\/api\/admin\/sales\/([A-Za-z0-9-]+)\/items$/);
+        if (si && req.method === 'GET') return adminSaleItems(env, si[1], who);
+
+        // จัดการบัญชีพนักงาน (เจ้าของร้านสร้าง/แก้/ลบพนักงานในร้านตัวเองได้)
+        if (path === '/api/admin/staff' && req.method === 'GET') return listStaffAccounts(env, who);
+        if (path === '/api/admin/staff' && req.method === 'POST') return createStaffAccount(req, env, who);
+        const stf = path.match(/^\/api\/admin\/staff\/([a-z0-9_.-]{3,32})(\/(password|shops))?$/);
+        if (stf && stf[3] === 'password' && req.method === 'POST') return resetStaffPassword(req, env, who, stf[1]);
+        if (stf && stf[3] === 'shops' && req.method === 'POST') return updateStaffShops(req, env, who, stf[1]);
+        if (stf && !stf[2] && req.method === 'DELETE') return deleteStaffAccount(env, who, stf[1]);
+
+        // เส้นทางด้านล่างเฉพาะผู้ดูแลระบบ (admin) เท่านั้น
+        if (who.role !== 'admin') return fail(403, 'เฉพาะผู้ดูแลระบบเท่านั้น');
         if (path === '/api/admin/shops' && req.method === 'POST') return adminCreateShop(req, env);
         const m = path.match(/^\/api\/admin\/shops\/([A-Za-z0-9]+)\/token$/);
         if (m && req.method === 'POST') return adminRotateToken(env, m[1]);
@@ -630,14 +925,10 @@ async function route(req, env) {
         if (dl && req.method === 'DELETE') return adminDeleteLicense(env, dl[1]);
         if (path === '/api/admin/accounts' && req.method === 'GET') return adminListAccounts(env);
         if (path === '/api/admin/accounts' && req.method === 'POST') return adminCreateAccount(req, env);
-        const ac = path.match(/^\/api\/admin\/accounts\/([a-z0-9_.-]{3,32})(\/password)?$/);
-        if (ac && ac[2] && req.method === 'POST') return adminResetAccountPassword(req, env, ac[1]);
+        const ac = path.match(/^\/api\/admin\/accounts\/([a-z0-9_.-]{3,32})(\/(password|shops))?$/);
+        if (ac && ac[3] === 'password' && req.method === 'POST') return adminResetAccountPassword(req, env, ac[1]);
+        if (ac && ac[3] === 'shops' && req.method === 'POST') return adminUpdateAccountShops(req, env, ac[1]);
         if (ac && !ac[2] && req.method === 'DELETE') return adminDeleteAccount(env, ac[1]);
-        if (req.method === 'GET' && path === '/api/admin/summary') return adminSummary(env, url);
-        if (req.method === 'GET' && path === '/api/admin/stock') return adminStock(env);
-        if (req.method === 'GET' && path === '/api/admin/sales') return adminSales(env, url);
-        const si = path.match(/^\/api\/admin\/sales\/([A-Za-z0-9-]+)\/items$/);
-        if (si && req.method === 'GET') return adminSaleItems(env, si[1]);
         return fail(404, 'not found');
       }
 

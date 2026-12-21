@@ -101,15 +101,17 @@ function DailyChart({
 interface OverviewPageProps {
   api: ApiFn;
   shops: Shop[];
-  onShopsChange: (shops: Shop[]) => void;
+  forcedShopId?: string | null;
+  onShopsChange?: (shops: Shop[]) => void;
 }
 
-export function OverviewPage({ api, shops, onShopsChange }: OverviewPageProps) {
+export function OverviewPage({ api, shops, forcedShopId, onShopsChange }: OverviewPageProps) {
   const [range, setRange] = useState<RangeId>('today');
   const [shop, setShop] = useState('');
   const [data, setData] = useState<SummaryResponse | null>(null);
   const [loading, setLoading] = useState(false);
 
+  const effectiveShop = forcedShopId || shop;
   const [from, to] = rangeDays(range);
   const label = from === to ? thDay(from) : `${thDay(from)} – ${thDay(to)}`;
 
@@ -117,15 +119,17 @@ export function OverviewPage({ api, shops, onShopsChange }: OverviewPageProps) {
     setLoading(true);
     try {
       const [f, t] = rangeDays(range);
-      const d = await api<SummaryResponse>(`/summary?from=${f}&to=${t}&shop=${encodeURIComponent(shop)}`);
+      const d = await api<SummaryResponse>(
+        `/summary?from=${f}&to=${t}&shop=${encodeURIComponent(effectiveShop)}`
+      );
       setData(d);
-      if (d.shops) onShopsChange(d.shops);
+      if (d.shops && onShopsChange) onShopsChange(d.shops);
     } catch {
       // handled by api()
     } finally {
       setLoading(false);
     }
-  }, [api, range, shop, onShopsChange]);
+  }, [api, range, effectiveShop, onShopsChange]);
 
   useEffect(() => {
     load();
@@ -134,7 +138,7 @@ export function OverviewPage({ api, shops, onShopsChange }: OverviewPageProps) {
   const sum = (list: DailyRow[], k: keyof Pick<DailyRow, 'bills' | 'total' | 'cash' | 'transfer' | 'voided'>) =>
     list.reduce((s, r) => s + Number(r[k] || 0), 0);
 
-  const rows = (data?.daily || []).filter((r) => !shop || r.shop_id === shop);
+  const rows = (data?.daily || []).filter((r) => !effectiveShop || r.shop_id === effectiveShop);
   const inRange = rows.filter((r) => r.day >= from && r.day <= to);
   const total = sum(inRange, 'total');
   const bills = sum(inRange, 'bills');
@@ -168,7 +172,7 @@ export function OverviewPage({ api, shops, onShopsChange }: OverviewPageProps) {
 
   const activeShops = data?.shops || shops;
   const perShop = activeShops
-    .filter((s) => !shop || s.id === shop)
+    .filter((s) => !effectiveShop || s.id === effectiveShop)
     .map((s) => {
       const list = inRange.filter((r) => r.shop_id === s.id);
       return {
@@ -202,14 +206,16 @@ export function OverviewPage({ api, shops, onShopsChange }: OverviewPageProps) {
           ))}
         </div>
 
-        <Select value={shop} onChange={(e) => setShop(e.target.value)}>
-          <option value="">ทุกสาขา</option>
-          {shops.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name} ({s.code})
-            </option>
-          ))}
-        </Select>
+        {!forcedShopId && shops.length > 1 && (
+          <Select value={shop} onChange={(e) => setShop(e.target.value)}>
+            <option value="">ทุกสาขา</option>
+            {shops.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name} ({s.code})
+              </option>
+            ))}
+          </Select>
+        )}
 
         <div className="flex-1" />
         <span className="text-sm text-muted-foreground">{label}</span>

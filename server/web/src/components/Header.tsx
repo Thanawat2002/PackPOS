@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { KeyRound, LogOut, Package } from 'lucide-react';
+import { ArrowLeftRight, KeyRound, LogOut, Package } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import {
@@ -10,25 +10,41 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { getToken } from '@/lib/api';
+import { getToken, type ActiveStoreSelection } from '@/lib/api';
 import { cn } from '@/lib/utils';
-import type { PageId } from '@/types';
+import type { PageId, UserRole } from '@/types';
 
-const NAV_ITEMS: { id: PageId; label: string }[] = [
+const NAV_ITEMS: { id: PageId; label: string; roles?: UserRole[] }[] = [
   { id: 'overview', label: 'ภาพรวม' },
   { id: 'stock', label: 'สต๊อก' },
   { id: 'sales', label: 'บิล' },
-  { id: 'shops', label: 'สาขา' },
+  { id: 'staff', label: 'พนักงาน', roles: ['shop'] },
+  { id: 'shops', label: 'สาขา', roles: ['admin'] },
 ];
 
 interface HeaderProps {
   page: PageId;
   onNavigate: (page: PageId) => void;
   username: string;
+  role: UserRole;
+  activeShop: ActiveStoreSelection;
+  shopCount: number;
+  canSwitchStore: boolean;
+  onSwitchStore: () => void;
   onLogout: () => void;
 }
 
-export function Header({ page, onNavigate, username, onLogout }: HeaderProps) {
+export function Header({
+  page,
+  onNavigate,
+  username,
+  role,
+  activeShop,
+  shopCount,
+  canSwitchStore,
+  onSwitchStore,
+  onLogout,
+}: HeaderProps) {
   const [pwOpen, setPwOpen] = useState(false);
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -91,7 +107,7 @@ export function Header({ page, onNavigate, username, onLogout }: HeaderProps) {
         </div>
 
         <nav className="order-3 flex basis-full gap-1 overflow-x-auto sm:order-none sm:flex-1 sm:basis-auto">
-          {NAV_ITEMS.map((item) => (
+          {NAV_ITEMS.filter((item) => !item.roles || item.roles.includes(role)).map((item) => (
             <button
               key={item.id}
               onClick={() => onNavigate(item.id)}
@@ -106,6 +122,26 @@ export function Header({ page, onNavigate, username, onLogout }: HeaderProps) {
         </nav>
 
         <div className="flex items-center gap-2 text-sm text-slate-300">
+          {activeShop &&
+            (canSwitchStore ? (
+              <button
+                type="button"
+                onClick={onSwitchStore}
+                title="สลับร้านค้า"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded bg-emerald-900/80 px-2.5 py-1 text-xs font-medium text-emerald-200 transition-colors hover:bg-emerald-800"
+              >
+                <span>
+                  {activeShop === 'ALL'
+                    ? `รวมทุกร้าน (${shopCount} ร้าน)`
+                    : `${activeShop.name} (${activeShop.code})`}
+                </span>
+                <ArrowLeftRight className="h-3 w-3" />
+              </button>
+            ) : activeShop !== 'ALL' ? (
+              <span className="rounded bg-emerald-900/70 px-2 py-0.5 text-xs font-medium text-emerald-300">
+                {activeShop.name} ({activeShop.code})
+              </span>
+            ) : null)}
           <span className="hidden sm:inline">{username}</span>
           <Button
             variant="outline"

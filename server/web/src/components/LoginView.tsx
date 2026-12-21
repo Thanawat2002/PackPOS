@@ -3,9 +3,10 @@ import { Package } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import type { ShopBrief, UserRole } from '@/types';
 
 interface LoginViewProps {
-  onLogin: (token: string, username: string) => void;
+  onLogin: (token: string, username: string, role: UserRole, shops: ShopBrief[]) => void;
 }
 
 export function LoginView({ onLogin }: LoginViewProps) {
@@ -33,6 +34,9 @@ export function LoginView({ onLogin }: LoginViewProps) {
         ok?: boolean;
         token?: string;
         username?: string;
+        role?: UserRole;
+        shop?: ShopBrief | null;
+        shops?: ShopBrief[];
         error?: string;
       };
       if (!data.ok || !data.token || !data.username) {
@@ -41,7 +45,8 @@ export function LoginView({ onLogin }: LoginViewProps) {
         return;
       }
       setPassword('');
-      onLogin(data.token, data.username);
+      const shopList = data.shops?.length ? data.shops : data.shop ? [data.shop] : [];
+      onLogin(data.token, data.username, data.role === 'shop' ? 'shop' : 'admin', shopList);
     } finally {
       setBusy(false);
     }
@@ -55,7 +60,7 @@ export function LoginView({ onLogin }: LoginViewProps) {
             <Package className="h-6 w-6 text-emerald-700" />
             PackPOS
           </CardTitle>
-          <CardDescription>หน้าสำหรับเจ้าของร้าน ดูยอดขายและสต๊อกทุกสาขา</CardDescription>
+          <CardDescription>เข้าสู่ระบบเพื่อดูยอดขาย สต๊อก และประวัติบิล</CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="grid gap-2.5">

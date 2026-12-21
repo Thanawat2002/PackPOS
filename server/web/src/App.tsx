@@ -5,21 +5,38 @@ import { LoginView } from '@/components/LoginView';
 import { OverviewPage } from '@/components/OverviewPage';
 import { SalesPage } from '@/components/SalesPage';
 import { ShopsPage } from '@/components/ShopsPage';
+import { StaffPage } from '@/components/StaffPage';
 import { StockPage } from '@/components/StockPage';
-import { clearSession, createApi, getToken, getUsername, saveSession } from '@/lib/api';
-import type { PageId, Shop } from '@/types';
+import { StorePickerView } from '@/components/StorePickerView';
+import {
+  clearSession,
+  createApi,
+  getRole,
+  getToken,
+  getUserShops,
+  getUsername,
+  saveSession,
+  type ActiveStoreSelection,
+} from '@/lib/api';
+import type { MeResponse, PageId, Shop, ShopBrief, UserRole } from '@/types';
 
-const VALID_PAGES: PageId[] = ['overview', 'stock', 'sales', 'shops'];
+const VALID_PAGES: PageId[] = ['overview', 'stock', 'sales', 'staff', 'shops'];
 
-function pageFromHash(): PageId {
+function pageFromHash(role: UserRole): PageId {
   const h = window.location.hash.slice(1) as PageId;
+  if (role === 'shop' && h === 'shops') return 'overview';
+  if (role === 'admin' && h === 'staff') return 'overview';
   return VALID_PAGES.includes(h) ? h : 'overview';
 }
 
 export default function App() {
   const [authed, setAuthed] = useState(() => Boolean(getToken()));
   const [username, setUsername] = useState(() => getUsername());
-  const [page, setPage] = useState<PageId>(pageFromHash);
+  const [role, setRole] = useState<UserRole>(() => getRole());
+  const [userShops, setUserShops] = useState<ShopBrief[]>(() => getUserShops());
+  const [activeShop, setActiveShop] = useState<ActiveStoreSelection>(null);
+  const [meLoaded, setMeLoaded] = useState(false);
+  const [page, setPage] = useState<PageId>(() => pageFromHash(getRole()));
   const [shops, setShops] = useState<Shop[]>([]);
 
   const logout = useCallback(() => {
@@ -27,6 +44,9 @@ export default function App() {
     clearSession();
     setAuthed(false);
     setUsername('');
+    setRole('admin');
+    setUserShops([]);
+    setActiveShop(null);
     setShops([]);
     if (token) {
       fetch('/api/admin/logout', {
@@ -43,6 +63,9 @@ export default function App() {
           clearSession();
           setAuthed(false);
           setUsername('');
+          setRole('admin');
+          setUserShops([]);
+          setActiveShop(null);
         },
         onError: (msg) => toast.error(msg),
       }),
@@ -56,56 +79,160 @@ export default function App() {
   }, [api]);
 
   const ensureShops = useCallback(async () => {
+    if (role === 'shop') {
+      if (activeShop === 'ALL') return userShops;
+      if (activeShop) return [activeShop];
+    }
     if (shops.length) return shops;
     return reloadShops();
-  }, [shops, reloadShops]);
+  }, [role, activeShop, userShops, shops, reloadShops]);
 
   useEffect(() => {
-    if (authed) {
-      reloadShops().catch(() => {});
+    if (!authed) {
+      setMeLoaded(false);
+      return;
     }
-  }, [authed, reloadShops]);
+    api<MeResponse>('/me')
+      .then((me) => {
+        const nextRole: UserRole = me.role === 'shop' ? 'shop' : 'admin';
+        const list = me.shops?.length ? me.shops : me.shop ? [me.shop] : [];
+        setUsername(me.username || '');
+        setRole(nextRole);
+        setUserShops(list);
+        saveSession(getToken(), me.username || '', nextRole, list);
+        if (nextRole === 'shop') {
+          setPage((p) => (p === 'shops' ? 'overview' : p));
+          setActiveShop((cur) => {
+            if (cur === 'ALL' && list.length > 1) return 'ALL';
+            if (cur && cur !== 'ALL' && list.some((s) => s.id === cur.id)) return cur;
+            return list.length === 1 ? list[0] : null;
+          });
+        } else {
+          setActiveShop(null);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setMeLoaded(true));
+    reloadShops().catch(() => {});
+  }, [authed, api, reloadShops]);
 
   useEffect(() => {
-    const onHash = () => setPage(pageFromHash());
+    const onHash = () => setPage(pageFromHash(role));
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
-  }, []);
+  }, [role]);
 
   function navigate(nextPage: PageId) {
+    if (role === 'shop' && nextPage === 'shops') return;
+    if (role === 'admin' && nextPage === 'staff') return;
     setPage(nextPage);
     window.location.hash = nextPage;
   }
 
-  function handleLogin(token: string, user: string) {
-    saveSession(token, user);
+  function handleLogin(
+    token: string,
+    user: string,
+    nextRole: UserRole,
+    nextShops: ShopBrief[]
+  ) {
+    saveSession(token, user, nextRole, nextShops);
     setUsername(user);
+    setRole(nextRole);
+    setUserShops(nextShops);
+    if (nextRole === 'shop') {
+      // ถ้ามีหลายร้าน ให้ขึ้นหน้าเลือกร้านก่อนทุกครั้งหลังล็อกอิน
+      const auto = nextShops.length === 1 ? nextShops[0] : null;
+      setActiveShop(auto);
+      if (page === 'shops') {
+        setPage('overview');
+        window.location.hash = 'overview';
+      }
+    } else {
+      setActiveShop(null);
+    }
+    setMeLoaded(true);
     setAuthed(true);
   }
+
+  function handleSelectStore(shop: ShopBrief | 'ALL') {
+    setActiveShop(shop);
+  }
+
+  function handleSwitchStore() {
+    setActiveShop(null);
+  }
+
+  const scopedShops: Shop[] =
+    role === 'shop'
+      ? activeShop === 'ALL'
+        ? userShops
+        : activeShop
+          ? [activeShop]
+          : []
+      : shops;
+  const forcedShopId = role === 'shop' && activeShop && activeShop !== 'ALL' ? activeShop.id : null;
 
   return (
     <>
       {!authed ? (
         <LoginView onLogin={handleLogin} />
+      ) : role === 'shop' && !activeShop ? (
+        meLoaded || userShops.length > 1 ? (
+          <StorePickerView
+            username={username}
+            shops={userShops}
+            onSelect={handleSelectStore}
+            onLogout={logout}
+          />
+        ) : (
+          <div className="py-20 text-center text-sm text-muted-foreground">กำลังโหลดข้อมูลร้าน...</div>
+        )
       ) : (
         <>
           <Header
             page={page}
             onNavigate={navigate}
             username={username}
+            role={role}
+            activeShop={activeShop}
+            shopCount={userShops.length}
+            canSwitchStore={role === 'shop' && userShops.length > 1}
+            onSwitchStore={handleSwitchStore}
             onLogout={logout}
           />
           <main className="mx-auto max-w-[1200px] p-3 sm:p-5">
             {page === 'overview' && (
-              <OverviewPage api={api} shops={shops} onShopsChange={setShops} />
+              <OverviewPage
+                api={api}
+                shops={scopedShops}
+                forcedShopId={forcedShopId}
+                onShopsChange={role === 'admin' ? setShops : undefined}
+              />
             )}
             {page === 'stock' && (
-              <StockPage api={api} shops={shops} ensureShops={ensureShops} />
+              <StockPage
+                api={api}
+                shops={scopedShops}
+                forcedShopId={forcedShopId}
+                ensureShops={ensureShops}
+              />
             )}
             {page === 'sales' && (
-              <SalesPage api={api} shops={shops} ensureShops={ensureShops} />
+              <SalesPage
+                api={api}
+                shops={scopedShops}
+                forcedShopId={forcedShopId}
+                ensureShops={ensureShops}
+              />
             )}
-            {page === 'shops' && (
+            {page === 'staff' && role === 'shop' && (
+              <StaffPage
+                api={api}
+                ownerShops={userShops}
+                activeShop={activeShop === 'ALL' ? null : activeShop}
+              />
+            )}
+            {page === 'shops' && role === 'admin' && (
               <ShopsPage api={api} shops={shops} reloadShops={reloadShops} />
             )}
           </main>
