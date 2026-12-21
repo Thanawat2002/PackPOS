@@ -167,6 +167,7 @@ export default function App() {
           <StockPage
             products={products}
             settings={settings}
+            loggedInUser={syncStatus?.username || ''}
             readOnly={readOnly}
             onRefresh={loadData}
             onPreview={setPreview}
@@ -191,7 +192,7 @@ export default function App() {
             activeShift={activeShift}
             license={syncStatus?.license || null}
             onRefresh={loadData}
-            onLogout={() => setConnected(false)}
+            onOpenShiftModal={() => setShiftModalOpen(true)}
             onPreview={setPreview}
             onCheckUpdate={() => checkForUpdate(false)}
           />
@@ -204,9 +205,11 @@ export default function App() {
         activeShift={activeShift}
         staffList={staffList}
         loggedInUser={syncStatus?.username || ''}
+        accountRole={syncStatus?.account_role || ''}
         settings={settings}
         readOnly={readOnly}
         onChanged={loadData}
+        onLogout={() => setConnected(false)}
         onPreview={setPreview}
       />
       <PrintPreviewModal preview={preview} onClose={() => setPreview(null)} />

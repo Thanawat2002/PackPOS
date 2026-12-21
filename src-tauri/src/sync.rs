@@ -28,6 +28,7 @@ pub struct SyncStatus {
     pub last_sync: String,
     pub error: String,
     pub username: String,
+    pub account_role: String,
     pub shop: Option<ShopInfo>,
     pub license: LicenseStatus,
     pub changed: bool,
@@ -115,6 +116,7 @@ pub fn build_status(db: &Db, state: &str, error: &str, changed: bool) -> SyncSta
         last_sync: cfg.last_sync,
         error: error.to_string(),
         username: cfg.logged_in_user,
+        account_role: cfg.account_role,
         shop: if cfg.shop_id.is_empty() {
             None
         } else {
@@ -248,8 +250,8 @@ pub async fn connect(
 
     let _ = sync_now(db, app).await;
 
-    // หากเป็นบัญชีพนักงาน (staff) และเครื่องนี้ยังไม่มีกะเปิดอยู่ ให้เริ่มเปิดกะอัตโนมัติทันทีตั้งแต่เข้าสู่ระบบ
-    if account_role == "staff" && !logged_user.is_empty() {
+    // เริ่มบันทึกเวลาเข้างาน (Work Log) อัตโนมัติทันทีตั้งแต่เข้าสู่ระบบ
+    if !logged_user.is_empty() {
         let auto_opened = {
             if let Ok(guard) = db.lock() {
                 if license::assert_writable(&guard).is_ok()
@@ -259,7 +261,7 @@ pub async fn connect(
                         .open_shift(OpenShiftInput {
                             staff: logged_user.clone(),
                             opening_cash: Some(0.0),
-                            note: Some("เปิดกะอัตโนมัติเมื่อเข้าสู่ระบบ".to_string()),
+                            note: Some(String::new()),
                         })
                         .is_ok()
                 } else {
@@ -299,6 +301,9 @@ pub async fn refresh_license(db: &Arc<Mutex<Db>>, app: &AppHandle) -> Result<Lic
         if let Some(u) = res["username"].as_str().filter(|s| !s.trim().is_empty()) {
             let _ = guard.set_local("logged_in_user", u.trim());
         }
+        if let Some(role) = res["account_role"].as_str().filter(|s| !s.trim().is_empty()) {
+            let _ = guard.set_local("account_role", role.trim());
+        }
         if let Some(lic) = res.get("license") {
             license::save_license(&guard, lic);
         }
@@ -336,6 +341,9 @@ pub async fn redeem_license(
         let guard = db.lock().map_err(|_| "DB lock error")?;
         if let Some(u) = res["username"].as_str().filter(|s| !s.trim().is_empty()) {
             let _ = guard.set_local("logged_in_user", u.trim());
+        }
+        if let Some(role) = res["account_role"].as_str().filter(|s| !s.trim().is_empty()) {
+            let _ = guard.set_local("account_role", role.trim());
         }
         if let Some(lic) = res.get("license") {
             license::save_license(&guard, lic);
@@ -428,6 +436,7 @@ pub async fn sync_now(db: &Arc<Mutex<Db>>, app: &AppHandle) -> SyncStatus {
                     last_sync: "".into(),
                     error: "DB lock error".into(),
                     username: "".into(),
+                    account_role: "".into(),
                     shop: None,
                     license: LicenseStatus {
                         loaded: false,

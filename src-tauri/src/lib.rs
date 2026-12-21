@@ -381,8 +381,30 @@ async fn sync_now(state: State<'_, AppState>, app: AppHandle) -> Result<SyncStat
 }
 
 #[tauri::command]
-fn sync_logout(state: State<'_, AppState>, app: AppHandle) -> Result<bool, String> {
+async fn sync_logout(state: State<'_, AppState>, app: AppHandle) -> Result<bool, String> {
+    let pending_before = {
+        let guard = state.db.lock().map_err(|_| "DB lock error")?;
+        if let Some(sh) = guard.get_active_shift()? {
+            return Err(format!(
+                "ยังมีกะของ \"{}\" เปิดอยู่ กรุณาปิดกะและสรุปยอดก่อนออกจากระบบ",
+                sh.staff
+            ));
+        }
+        guard.pending_count()
+    };
+
+    if pending_before > 0 {
+        let _lock = state.sync_lock.lock().await;
+        let _ = sync::sync_now(&state.db, &app).await;
+    }
+
     let mut guard = state.db.lock().map_err(|_| "DB lock error")?;
+    let remaining = guard.pending_count();
+    if remaining > 0 {
+        return Err(format!(
+            "ยังมีข้อมูลรอส่งขึ้นเซิร์ฟเวอร์อยู่ {remaining} รายการ กรุณาเชื่อมต่ออินเทอร์เน็ตแล้วซิงค์ให้เสร็จก่อนออกจากระบบ"
+        ));
+    }
     let settings = guard.get_settings();
     let printer_name = settings.get("printer").cloned().unwrap_or_default();
     let paper_width = settings.get("paper_width").cloned().unwrap_or_default();

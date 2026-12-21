@@ -26,7 +26,7 @@ interface SettingsPageProps {
   activeShift: Shift | null;
   license: LicenseStatus | null;
   onRefresh: () => void;
-  onLogout: () => void;
+  onOpenShiftModal: () => void;
   onPreview: (preview: { title: string; html: string }) => void;
   onCheckUpdate: () => void;
 }
@@ -38,7 +38,7 @@ export function SettingsPage({
   activeShift,
   license,
   onRefresh,
-  onLogout,
+  onOpenShiftModal,
   onPreview,
   onCheckUpdate,
 }: SettingsPageProps) {
@@ -190,18 +190,7 @@ export function SettingsPage({
   }
 
   async function handleLogout() {
-    const msg = activeShift
-      ? `ยังมีกะของ "${activeShift.staff}" เปิดอยู่ (ยังไม่ปิดกะ/นับเงินสด)\nต้องการออกจากระบบโดยไม่ปิดกะหรือไม่?`
-      : 'ออกจากระบบสาขานี้เพื่อสลับสาขา? (ระบบจะสำรองฐานข้อมูลเดิมไว้ให้ก่อน)';
-    if (!window.confirm(msg)) {
-      return;
-    }
-    try {
-      await api.syncLogout();
-      onLogout();
-    } catch (err) {
-      toast.error(String(err));
-    }
+    onOpenShiftModal();
   }
 
   return (
@@ -443,6 +432,11 @@ export function SettingsPage({
           {username && (
             <CardDescription>
               บัญชีที่เข้าสู่ระบบปัจจุบัน: <b className="text-foreground">{username}</b>
+              {activeShift && (
+                <span className="ml-2 text-emerald-700">
+                  · เข้างานเมื่อ {activeShift.opened_at}
+                </span>
+              )}
             </CardDescription>
           )}
         </CardHeader>
@@ -462,7 +456,7 @@ export function SettingsPage({
           <div className="flex-1" />
           <Button variant="destructive" onClick={handleLogout}>
             <LogOut className="h-4 w-4" />
-            ออกจากระบบ / สลับสาขา
+            สรุปยอด & ออกจากระบบ
           </Button>
         </CardContent>
       </Card>

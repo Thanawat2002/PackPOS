@@ -318,6 +318,14 @@ pub struct Shift {
     pub cash_diff: Option<f64>,
     pub note: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub stock_in_count: i64,
+    #[serde(default)]
+    pub stock_in_qty: i64,
+    #[serde(default)]
+    pub stock_out_count: i64,
+    #[serde(default)]
+    pub stock_out_qty: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -330,7 +338,7 @@ pub struct OpenShiftInput {
 #[derive(Debug, Clone, Deserialize)]
 pub struct CloseShiftInput {
     pub shift_id: String,
-    pub actual_cash: f64,
+    pub actual_cash: Option<f64>,
     pub note: Option<String>,
 }
 
@@ -344,6 +352,7 @@ pub struct SyncConfig {
     pub shop_code: String,
     pub shop_label: String,
     pub logged_in_user: String,
+    pub account_role: String,
     pub last_sync: String,
     pub last_error: String,
 }
@@ -1321,6 +1330,29 @@ impl Db {
             .map_err(|e| e.to_string())
     }
 
+    fn compute_shift_movements(
+        &self,
+        shop_id: &str,
+        opened_at: &str,
+        closed_at: Option<&str>,
+    ) -> Result<(i64, i64, i64, i64), String> {
+        self.conn
+            .query_row(
+                "SELECT
+                   COUNT(CASE WHEN type='IN' THEN 1 END),
+                   COALESCE(SUM(CASE WHEN type='IN' THEN qty ELSE 0 END), 0),
+                   COUNT(CASE WHEN type='OUT' THEN 1 END),
+                   COALESCE(SUM(CASE WHEN type='OUT' THEN ABS(qty) ELSE 0 END), 0)
+                 FROM movements
+                 WHERE shop_id = ?1 AND type IN ('IN','OUT')
+                   AND created_at >= ?2
+                   AND (?3 IS NULL OR created_at <= ?3)",
+                params![shop_id, opened_at, closed_at],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .map_err(|e| e.to_string())
+    }
+
     fn row_to_shift(r: &rusqlite::Row<'_>) -> rusqlite::Result<Shift> {
         Ok(Shift {
             id: r.get(0)?,
@@ -1342,6 +1374,10 @@ impl Db {
             cash_diff: r.get(16)?,
             note: r.get(17)?,
             updated_at: r.get(18)?,
+            stock_in_count: 0,
+            stock_in_qty: 0,
+            stock_out_count: 0,
+            stock_out_qty: 0,
         })
     }
 
@@ -1356,6 +1392,12 @@ impl Db {
             sh.void_count = voids;
             sh.expected_cash = r2(sh.opening_cash + cash);
         }
+        let (in_c, in_q, out_c, out_q) =
+            self.compute_shift_movements(&sh.shop_id, &sh.opened_at, sh.closed_at.as_deref())?;
+        sh.stock_in_count = in_c;
+        sh.stock_in_qty = in_q;
+        sh.stock_out_count = out_c;
+        sh.stock_out_qty = out_q;
         Ok(sh)
     }
 
@@ -1450,10 +1492,16 @@ impl Db {
     }
 
     pub fn close_shift(&self, input: CloseShiftInput) -> Result<Shift, String> {
-        let actual_cash = r2(input.actual_cash);
-        if !actual_cash.is_finite() || actual_cash < 0.0 {
-            return Err("ยอดเงินสดที่นับได้ต้องไม่ติดลบ".to_string());
-        }
+        let actual_cash = match input.actual_cash {
+            Some(v) => {
+                let c = r2(v);
+                if !c.is_finite() || c < 0.0 {
+                    return Err("ยอดเงินสดที่นับได้ต้องไม่ติดลบ".to_string());
+                }
+                Some(c)
+            }
+            None => None,
+        };
         let sh = self
             .conn
             .query_row(
@@ -1464,19 +1512,19 @@ impl Db {
             )
             .optional()
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| "ไม่พบข้อมูลกะนี้".to_string())?;
+            .ok_or_else(|| "ไม่พบข้อมูลรอบการทำงานนี้".to_string())?;
         if sh.status != "OPEN" {
-            return Err("กะนี้ถูกปิดไปแล้ว".to_string());
+            return Err("รอบการทำงานนี้ถูกปิดไปแล้ว".to_string());
         }
         let (cash, transfer, total, disc, bills, voids) = self.compute_shift_totals(&sh.id)?;
         let expected_cash = r2(sh.opening_cash + cash);
-        let cash_diff = r2(actual_cash - expected_cash);
+        let cash_diff = actual_cash.map(|c| r2(c - expected_cash));
         let closed_at = now_local();
         let updated_at = now_iso();
         let note_in = input.note.unwrap_or_default().trim().to_string();
         let final_note = if note_in.is_empty() {
             sh.note.clone()
-        } else if sh.note.is_empty() {
+        } else if sh.note.is_empty() || sh.note == "เปิดกะอัตโนมัติเมื่อเข้าสู่ระบบ" || sh.note == "บันทึกเข้างานอัตโนมัติ" {
             note_in
         } else {
             format!("{} | {}", sh.note, note_in)
@@ -1491,14 +1539,16 @@ impl Db {
             )
             .map_err(|e| e.to_string())?;
         self.enqueue("shifts", &sh.id)?;
-        self.conn
+        let closed = self
+            .conn
             .query_row(
                 "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at
                  FROM shifts WHERE id = ?1",
                 [&sh.id],
                 Self::row_to_shift,
             )
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        self.hydrate_open_shift(closed)
     }
 
     pub fn list_shifts(&self, limit: i64) -> Result<Vec<Shift>, String> {
@@ -1543,6 +1593,7 @@ impl Db {
             shop_code: self.get_local("shop_code", ""),
             shop_label: self.get_local("shop_label", ""),
             logged_in_user: self.get_local("logged_in_user", ""),
+            account_role: self.get_local("account_role", ""),
             last_sync: self.get_local("last_sync", ""),
             last_error: self.get_local("last_error", ""),
         }
@@ -1558,7 +1609,7 @@ impl Db {
                  DELETE FROM shifts;
                  DELETE FROM shop_settings;
                  DELETE FROM outbox;
-                 DELETE FROM settings WHERE key LIKE 'cursor_%' OR key LIKE 'license_%' OR key IN ('shop_id','shop_code','shop_label','logged_in_user','token','last_sync','last_error');",
+                 DELETE FROM settings WHERE key LIKE 'cursor_%' OR key LIKE 'license_%' OR key IN ('shop_id','shop_code','shop_label','logged_in_user','account_role','token','last_sync','last_error');",
             )
             .map_err(|e| format!("ล้างข้อมูลสาขาเดิมไม่สำเร็จ: {e}"))?;
         Ok(())

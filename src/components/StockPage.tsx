@@ -22,6 +22,7 @@ import type { Movement, Product, SettingsMap } from '@/types';
 interface StockPageProps {
   products: Product[];
   settings: SettingsMap;
+  loggedInUser: string;
   readOnly: boolean;
   onRefresh: () => void;
   onPreview: (preview: { title: string; html: string }) => void;
@@ -30,6 +31,7 @@ interface StockPageProps {
 export function StockPage({
   products,
   settings,
+  loggedInUser,
   readOnly,
   onRefresh,
   onPreview,
@@ -37,7 +39,13 @@ export function StockPage({
   const [type, setType] = useState<'IN' | 'OUT' | 'ADJUST'>('IN');
   const [productId, setProductId] = useState('');
   const [qty, setQty] = useState('');
-  const [person, setPerson] = useState('');
+  const [person, setPerson] = useState(loggedInUser || '');
+
+  useEffect(() => {
+    if (loggedInUser && !person) {
+      setPerson(loggedInUser);
+    }
+  }, [loggedInUser, person]);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
 

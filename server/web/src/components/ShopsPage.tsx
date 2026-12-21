@@ -296,6 +296,23 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
     }
   }
 
+  async function handleDeleteShop(shop: Shop) {
+    const typed = window.prompt(
+      `⚠️ ลบสาขา "${shop.name} (${shop.code})" ถาวร?\nข้อมูลทั้งหมดของสาขานี้ (สินค้า, สต๊อก, บิล, กะ, เครื่องที่เชื่อม) จะถูกลบทั้งหมดและกู้คืนไม่ได้!\n\nพิมพ์รหัสสาขา "${shop.code}" เพื่อยืนยัน:`
+    );
+    if (!typed || typed.trim().toUpperCase() !== shop.code.toUpperCase()) {
+      if (typed !== null) toast.error('รหัสสาขาที่พิมพ์ไม่ตรงกัน ยกเลิกการลบ');
+      return;
+    }
+    try {
+      await api(`/shops/${encodeURIComponent(shop.code)}`, { method: 'DELETE' });
+      toast.success(`ลบสาขา ${shop.name} (${shop.code}) แล้ว`);
+      await loadAll();
+    } catch {
+      // handled by api()
+    }
+  }
+
   function openLicModal(shop: Shop) {
     setLicShop(shop);
     setLicMax(shop.max_devices || 5);
@@ -386,9 +403,13 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
                     <TableCell>
                       <RelTimeBadge iso={s.last_seen} />
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="space-x-1.5 whitespace-nowrap text-right">
                       <Button variant="outline" size="sm" onClick={() => openLicModal(s)}>
                         จัดการสิทธิ์
+                      </Button>
+                      <Button variant="destructive" size="sm" onClick={() => handleDeleteShop(s)}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                        ลบสาขา
                       </Button>
                     </TableCell>
                   </TableRow>

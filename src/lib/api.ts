@@ -59,7 +59,7 @@ export const api = {
     invoke<Shift>('open_shift', { input }),
   updateShiftOpeningCash: (shift_id: string, opening_cash: number) =>
     invoke<Shift>('update_shift_opening_cash', { shiftId: shift_id, openingCash: opening_cash }),
-  closeShift: (input: { shift_id: string; actual_cash: number; note?: string }) =>
+  closeShift: (input: { shift_id: string; actual_cash?: number | null; note?: string }) =>
     invoke<Shift>('close_shift', { input }),
   listShifts: (limit = 50) => invoke<Shift[]>('list_shifts', { limit }),
 

@@ -28,7 +28,7 @@ const NAV_ITEMS: { id: PageId; label: string; icon: typeof BarChart3; roles?: Us
   { id: 'overview', label: 'ภาพรวม', icon: BarChart3 },
   { id: 'stock', label: 'สต๊อก', icon: Boxes },
   { id: 'sales', label: 'บิล', icon: ReceiptText },
-  { id: 'shifts', label: 'สรุปกะ', icon: ArrowLeftRight },
+  { id: 'shifts', label: 'เข้า-ออกงาน', icon: ArrowLeftRight },
   { id: 'staff', label: 'พนักงาน', icon: Users, roles: ['shop'] },
   { id: 'shops', label: 'สาขา', icon: Store, roles: ['admin'] },
 ];

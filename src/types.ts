@@ -127,6 +127,10 @@ export interface Shift {
   cash_diff: number | null;
   note: string;
   updated_at: string;
+  stock_in_count?: number;
+  stock_in_qty?: number;
+  stock_out_count?: number;
+  stock_out_qty?: number;
 }
 
 export interface LicenseStatus {
@@ -146,6 +150,7 @@ export interface SyncStatus {
   last_sync: string;
   error: string;
   username: string;
+  account_role: string;
   shop: ShopInfo | null;
   license: LicenseStatus;
   changed: boolean;

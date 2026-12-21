@@ -132,6 +132,24 @@ export interface Shift {
   cash_diff: number | null;
   note: string;
   updated_at: string;
+  stock_in_count?: number;
+  stock_in_qty?: number;
+  stock_out_count?: number;
+  stock_out_qty?: number;
+}
+
+export interface ShiftMovement {
+  id: string;
+  doc_no: string;
+  type: 'IN' | 'OUT' | 'ADJUST' | string;
+  qty: number;
+  balance_after: number;
+  person: string;
+  note: string;
+  created_at: string;
+  name: string;
+  size: string;
+  unit: string;
 }
 
 export interface BranchAccount {

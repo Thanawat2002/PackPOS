@@ -1,10 +1,10 @@
 import {
-  ArrowLeftRight,
   Boxes,
   Cloud,
   CloudOff,
   Download,
   History,
+  LogOut,
   Package,
   RefreshCw,
   Settings,
@@ -75,17 +75,11 @@ export function Sidebar({
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               onClick={onOpenShiftModal}
-              className={cn(
-                'inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors active:scale-95',
-                activeShift
-                  ? 'bg-emerald-500/20 text-emerald-300'
-                  : 'bg-amber-500/20 text-amber-300'
-              )}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-rose-300 transition-colors active:scale-95"
+              title="สรุปยอดและออกจากระบบ"
             >
-              <ArrowLeftRight className="h-3.5 w-3.5" />
-              <span className="max-w-[72px] truncate">
-                {activeShift ? activeShift.staff : 'เปิดกะ'}
-              </span>
+              <LogOut className="h-3.5 w-3.5" />
+              <span>ออกงาน</span>
             </button>
 
             <button
@@ -153,40 +147,33 @@ export function Sidebar({
         </nav>
 
         <div className="space-y-2 border-t border-slate-800 p-2 text-xs lg:p-3">
-          <button
-            onClick={onOpenShiftModal}
-            title={
-              activeShift
-                ? `กะปัจจุบัน: ${activeShift.staff} (คลิกเพื่อปิด/เปลี่ยนกะ)`
-                : 'คลิกเพื่อเปิดกะพนักงาน'
-            }
-            className={cn(
-              'flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-2 py-2 font-medium transition-colors lg:justify-between lg:px-2.5',
-              activeShift
-                ? 'bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600/30'
-                : 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
-            )}
-          >
-            <div className="flex min-w-0 items-center gap-1.5">
-              <ArrowLeftRight className="h-4 w-4 shrink-0" />
-              <span className="hidden truncate lg:inline">
-                {activeShift ? `กะ: ${activeShift.staff}` : 'ยังไม่เปิดกะ'}
-              </span>
-            </div>
-            <span className="hidden shrink-0 text-[10px] opacity-80 lg:inline">
-              {activeShift ? 'เปลี่ยนกะ' : 'เปิดกะ'}
-            </span>
-          </button>
-
           {syncStatus?.username && (
             <div
-              title={`เข้าสู่ระบบ: ${syncStatus.username}`}
+              title={`เข้าสู่ระบบ: ${syncStatus.username}${activeShift ? ` · เข้างาน ${activeShift.opened_at}` : ''}`}
               className="flex items-center justify-center gap-2 rounded-xl bg-slate-800/50 px-2 py-1.5 text-slate-300 lg:justify-start lg:px-2.5"
             >
               <User className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-              <span className="hidden truncate font-medium lg:inline">{syncStatus.username}</span>
+              <div className="hidden min-w-0 lg:block">
+                <div className="truncate font-medium text-white">{syncStatus.username}</div>
+                {activeShift && (
+                  <div className="truncate text-[10px] text-slate-400">
+                    เข้างาน {activeShift.opened_at.slice(11, 16)}
+                  </div>
+                )}
+              </div>
             </div>
           )}
+
+          <button
+            onClick={onOpenShiftModal}
+            title="สรุปยอดและออกจากระบบ"
+            className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-rose-500/15 px-2 py-2 font-medium text-rose-300 transition-colors hover:bg-rose-500/25 lg:justify-between lg:px-2.5"
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              <LogOut className="h-4 w-4 shrink-0" />
+              <span className="hidden truncate lg:inline">สรุปยอด & ออกงาน</span>
+            </div>
+          </button>
 
           {updateAvailable && (
             <Button

@@ -50,7 +50,12 @@ jobs:
           bun run tauri android init --ci
           bun run tauri android build --apk --target aarch64
 
-      - name: Collect APK
+      - name: Collect & Sign APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           VER=$(node -p "require('./package.json').version")
           mkdir -p android-assets
@@ -59,7 +64,36 @@ jobs:
             echo "APK not found!"
             exit 1
           fi
-          cp "$APK" "android-assets/PackPOS-v${VER}-android.apk"
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          ALIGNED="android-assets/aligned.apk"
+          SIGNED="android-assets/PackPOS-v${VER}-android.apk"
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$APK" "$ALIGNED"
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > release.keystore
+            KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            KEY_ALIAS="${ANDROID_KEY_ALIAS:-packpos}"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
+          else
+            # Fallback signing key เพื่อให้ APK ติดตั้งบน Android ได้ทันที (แนะนำให้ตั้ง Secrets สำหรับ production เพื่ออัปเดตทับเวอร์ชันเดิมได้)
+            KS_PASS="packpos-android-key"
+            KEY_ALIAS="packpos"
+            KEY_PASS="$KS_PASS"
+            keytool -genkeypair -v -keystore release.keystore -storetype PKCS12 \
+              -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=PackPOS, OU=POS, O=PackPOS, L=Bangkok, S=Bangkok, C=TH"
+          fi
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks release.keystore \
+            --ks-pass "pass:$KS_PASS" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --key-pass "pass:$KEY_PASS" \
+            --out "$SIGNED" \
+            "$ALIGNED"
+          "$BUILD_TOOLS/apksigner" verify --verbose "$SIGNED"
+          rm -f "$ALIGNED" release.keystore
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4

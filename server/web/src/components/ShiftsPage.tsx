@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, ReceiptText, RefreshCw } from 'lucide-react';
+import { Boxes, Clock, ReceiptText, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -23,7 +23,7 @@ import {
 } from '@/components/ui/table';
 import { addDays, bkkDay, int, money } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import type { ApiFn, Sale, Shift, Shop } from '@/types';
+import type { ApiFn, Sale, Shift, ShiftMovement, Shop } from '@/types';
 
 interface ShiftsPageProps {
   api: ApiFn;
@@ -31,6 +31,12 @@ interface ShiftsPageProps {
   forcedShopId?: string | null;
   ensureShops: () => Promise<Shop[]>;
 }
+
+const MOVE_LABEL: Record<string, string> = {
+  IN: 'รับเข้า',
+  OUT: 'เบิกออก',
+  ADJUST: 'ปรับสต๊อก',
+};
 
 export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPageProps) {
   const today = bkkDay();
@@ -45,8 +51,10 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
 
   // Detail modal
   const [selectedShift, setSelectedShift] = useState<Shift | null>(null);
+  const [detailTab, setDetailTab] = useState<'sales' | 'movements'>('sales');
   const [shiftSales, setShiftSales] = useState<Sale[]>([]);
-  const [salesLoading, setSalesLoading] = useState(false);
+  const [shiftMoves, setShiftMoves] = useState<ShiftMovement[]>([]);
+  const [detailLoading, setDetailLoading] = useState(false);
 
   const shopName = useCallback(
     (sh: Shift) =>
@@ -86,17 +94,20 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
 
   async function openShiftDetail(sh: Shift) {
     setSelectedShift(sh);
+    setDetailTab('sales');
     setShiftSales([]);
-    setSalesLoading(true);
+    setShiftMoves([]);
+    setDetailLoading(true);
     try {
-      const d = await api<{ ok: true; sales: Sale[] }>(
+      const d = await api<{ ok: true; sales: Sale[]; movements?: ShiftMovement[] }>(
         `/shifts/${encodeURIComponent(sh.id)}/sales`
       );
       setShiftSales(d.sales || []);
+      setShiftMoves(d.movements || []);
     } catch {
       // handled by api()
     } finally {
-      setSalesLoading(false);
+      setDetailLoading(false);
     }
   }
 
@@ -108,7 +119,8 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
     let transferSales = 0;
     let billCount = 0;
     let voidCount = 0;
-    let diffSum = 0;
+    let inCount = 0;
+    let outCount = 0;
     for (const sh of shifts) {
       if (sh.status === 'OPEN') openCount += 1;
       else closedCount += 1;
@@ -117,9 +129,8 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
       transferSales += Number(sh.transfer_sales) || 0;
       billCount += Number(sh.bill_count) || 0;
       voidCount += Number(sh.void_count) || 0;
-      if (sh.status === 'CLOSED' && sh.cash_diff != null) {
-        diffSum += Number(sh.cash_diff) || 0;
-      }
+      inCount += Number(sh.stock_in_count) || 0;
+      outCount += Number(sh.stock_out_count) || 0;
     }
     return {
       openCount,
@@ -129,7 +140,8 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
       transferSales,
       billCount,
       voidCount,
-      diffSum: Math.round(diffSum * 100) / 100,
+      inCount,
+      outCount,
     };
   }, [shifts]);
 
@@ -138,11 +150,11 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h1 className="flex items-center gap-2 text-lg font-bold">
-            <ArrowLeftRight className="h-5 w-5 text-emerald-700" />
-            สรุปกะพนักงาน
+            <Clock className="h-5 w-5 text-emerald-700" />
+            ประวัติเข้า-ออกงาน & สรุปยอด
           </h1>
           <p className="text-xs text-muted-foreground">
-            ติดตามยอดขายรายกะ เงินทอนตั้งต้น เงินนับจริง และตรวจสอบเงินสดเกิน/ขาดของพนักงานแต่ละกะ
+            ติดตามเวลาล็อกอินเข้า-ออกงานของพนักงาน พร้อมสรุปยอดขายและรายการรับ-เบิกสต๊อกในแต่ละรอบการทำงาน
           </p>
         </div>
 
@@ -178,11 +190,11 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
             value={status}
             onChange={(e) => setStatus(e.target.value)}
             className="w-32"
-            aria-label="สถานะกะ"
+            aria-label="สถานะ"
           >
             <option value="">ทุกสถานะ</option>
-            <option value="OPEN">กำลังเปิดกะ</option>
-            <option value="CLOSED">ปิดกะแล้ว</option>
+            <option value="OPEN">กำลังทำงาน</option>
+            <option value="CLOSED">ออกงานแล้ว</option>
           </Select>
           <Input
             value={staffFilter}
@@ -200,16 +212,16 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Card>
           <CardContent className="p-4">
-            <div className="text-xs text-muted-foreground">จำนวนกะทั้งหมด</div>
-            <div className="mt-1 text-2xl font-bold">{int(shifts.length)} กะ</div>
+            <div className="text-xs text-muted-foreground">จำนวนรอบการทำงาน</div>
+            <div className="mt-1 text-2xl font-bold">{int(shifts.length)} รอบ</div>
             <div className="mt-1 text-xs text-muted-foreground">
-              กำลังเปิด {int(stats.openCount)} · ปิดแล้ว {int(stats.closedCount)}
+              กำลังทำงาน {int(stats.openCount)} · ออกงานแล้ว {int(stats.closedCount)}
             </div>
           </CardContent>
         </Card>
         <Card>
           <CardContent className="p-4">
-            <div className="text-xs text-muted-foreground">ยอดขายรวมทุกกะ</div>
+            <div className="text-xs text-muted-foreground">ยอดขายรวม</div>
             <div className="mt-1 text-2xl font-bold text-emerald-700">
               {money(stats.totalSales)} ฿
             </div>
@@ -220,7 +232,7 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
         </Card>
         <Card>
           <CardContent className="p-4">
-            <div className="text-xs text-muted-foreground">จำนวนบิลในกะ</div>
+            <div className="text-xs text-muted-foreground">จำนวนบิลขาย</div>
             <div className="mt-1 text-2xl font-bold">{int(stats.billCount)} บิล</div>
             <div className="mt-1 text-xs text-muted-foreground">
               บิลยกเลิก {int(stats.voidCount)} บิล
@@ -229,26 +241,12 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
         </Card>
         <Card>
           <CardContent className="p-4">
-            <div className="text-xs text-muted-foreground">ส่วนต่างเงินสดสะสม (กะที่ปิดแล้ว)</div>
-            <div
-              className={cn(
-                'mt-1 text-2xl font-bold',
-                stats.diffSum < 0
-                  ? 'text-red-700'
-                  : stats.diffSum > 0
-                    ? 'text-sky-700'
-                    : 'text-emerald-700'
-              )}
-            >
-              {stats.diffSum > 0 ? '+' : ''}
-              {money(stats.diffSum)} ฿
+            <div className="text-xs text-muted-foreground">รายการรับ-เบิกสต๊อก</div>
+            <div className="mt-1 text-2xl font-bold">
+              {int(stats.inCount + stats.outCount)} ครั้ง
             </div>
             <div className="mt-1 text-xs text-muted-foreground">
-              {stats.diffSum === 0
-                ? 'เงินสดตรงยอดทั้งหมด'
-                : stats.diffSum > 0
-                  ? 'เงินสดเกินจากยอดระบบ'
-                  : 'เงินสดขาดจากยอดระบบ'}
+              รับเข้า {int(stats.inCount)} · เบิกออก {int(stats.outCount)}
             </div>
           </CardContent>
         </Card>
@@ -257,19 +255,19 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
       <Card>
         <CardContent className="p-0">
           {loading && !shifts.length ? (
-            <div className="py-12 text-center text-sm text-muted-foreground">กำลังโหลดข้อมูลกะ...</div>
+            <div className="py-12 text-center text-sm text-muted-foreground">
+              กำลังโหลดประวัติเข้า-ออกงาน...
+            </div>
           ) : shifts.length ? (
             <div className="overflow-x-auto">
               <Table>
                 <TableHeader>
                   <TableRow>
                     <TableHead>พนักงาน / สาขา</TableHead>
-                    <TableHead>เวลาเข้า-ออกกะ</TableHead>
+                    <TableHead>เวลาเข้า-ออกงาน</TableHead>
                     <TableHead className="text-right">ยอดขายรวม</TableHead>
-                    <TableHead className="text-right">เงินตั้งต้น</TableHead>
-                    <TableHead className="text-right">เงินควรมี</TableHead>
-                    <TableHead className="text-right">เงินนับจริง</TableHead>
-                    <TableHead className="text-right">ส่วนต่าง</TableHead>
+                    <TableHead className="text-right">รับ-เบิกสต๊อก</TableHead>
+                    <TableHead className="text-right">เงินนับจริง / ส่วนต่าง</TableHead>
                     <TableHead>สถานะ</TableHead>
                     <TableHead />
                   </TableRow>
@@ -291,9 +289,9 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
                           )}
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-xs">
-                          <div>เปิด: {sh.opened_at}</div>
+                          <div>เข้า: {sh.opened_at}</div>
                           <div className="text-muted-foreground">
-                            ปิด: {sh.closed_at || 'ยังไม่ปิดกะ'}
+                            ออก: {sh.closed_at || 'กำลังทำงาน'}
                           </div>
                         </TableCell>
                         <TableCell className="text-right whitespace-nowrap">
@@ -306,33 +304,33 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
                             {sh.void_count > 0 ? ` · ยกเลิก ${sh.void_count}` : ''}
                           </div>
                         </TableCell>
+                        <TableCell className="text-right whitespace-nowrap text-xs">
+                          <div className="text-emerald-700">
+                            รับเข้า {int(sh.stock_in_count || 0)} (+{int(sh.stock_in_qty || 0)})
+                          </div>
+                          <div className="text-amber-700">
+                            เบิกออก {int(sh.stock_out_count || 0)} (-{int(sh.stock_out_qty || 0)})
+                          </div>
+                        </TableCell>
                         <TableCell className="text-right whitespace-nowrap">
-                          {money(sh.opening_cash)}
-                        </TableCell>
-                        <TableCell className="text-right whitespace-nowrap font-medium">
-                          {money(sh.expected_cash)}
-                        </TableCell>
-                        <TableCell className="text-right whitespace-nowrap font-medium">
                           {sh.actual_cash != null ? (
-                            money(sh.actual_cash)
-                          ) : (
-                            <span className="text-muted-foreground">-</span>
-                          )}
-                        </TableCell>
-                        <TableCell className="text-right whitespace-nowrap">
-                          {sh.status === 'CLOSED' && sh.cash_diff != null ? (
-                            <Badge variant={diff < 0 ? 'void' : diff === 0 ? 'ok' : 'warn'}>
-                              {diff === 0
-                                ? 'ตรงยอด'
-                                : `${diff > 0 ? '+' : ''}${money(diff)}`}
-                            </Badge>
+                            <div className="space-y-0.5">
+                              <div className="font-medium">{money(sh.actual_cash)}</div>
+                              {sh.cash_diff != null && (
+                                <Badge variant={diff < 0 ? 'void' : diff === 0 ? 'ok' : 'warn'}>
+                                  {diff === 0
+                                    ? 'ตรงยอด'
+                                    : `${diff > 0 ? '+' : ''}${money(diff)}`}
+                                </Badge>
+                              )}
+                            </div>
                           ) : (
                             <span className="text-xs text-muted-foreground">-</span>
                           )}
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
                           <Badge variant={sh.status === 'OPEN' ? 'ok' : 'off'}>
-                            {sh.status === 'OPEN' ? 'กำลังเปิดกะ' : 'ปิดกะแล้ว'}
+                            {sh.status === 'OPEN' ? 'กำลังทำงาน' : 'ออกงานแล้ว'}
                           </Badge>
                         </TableCell>
                         <TableCell className="text-right">
@@ -342,7 +340,7 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
                             onClick={() => openShiftDetail(sh)}
                           >
                             <ReceiptText className="h-3.5 w-3.5" />
-                            ดูบิล
+                            รายละเอียด
                           </Button>
                         </TableCell>
                       </TableRow>
@@ -353,7 +351,7 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
             </div>
           ) : (
             <div className="py-12 text-center text-sm text-muted-foreground">
-              ยังไม่มีข้อมูลการเปิด-ปิดกะในช่วงเวลานี้
+              ยังไม่มีประวัติการเข้า-ออกงานในช่วงเวลานี้
             </div>
           )}
         </CardContent>
@@ -365,15 +363,15 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
             <>
               <DialogHeader>
                 <DialogTitle className="flex items-center gap-2">
-                  <span>รายละเอียดกะ · {selectedShift.staff}</span>
+                  <span>สรุปการทำงาน · {selectedShift.staff}</span>
                   <Badge variant={selectedShift.status === 'OPEN' ? 'ok' : 'off'}>
-                    {selectedShift.status === 'OPEN' ? 'กำลังเปิดกะ' : 'ปิดกะแล้ว'}
+                    {selectedShift.status === 'OPEN' ? 'กำลังทำงาน' : 'ออกงานแล้ว'}
                   </Badge>
                 </DialogTitle>
                 <DialogDescription>
-                  {shopName(selectedShift)} · เครื่อง #{selectedShift.device_no} · เปิด{' '}
+                  {shopName(selectedShift)} · เครื่อง #{selectedShift.device_no} · เข้างาน{' '}
                   {selectedShift.opened_at}
-                  {selectedShift.closed_at ? ` · ปิด ${selectedShift.closed_at}` : ''}
+                  {selectedShift.closed_at ? ` · ออกงาน ${selectedShift.closed_at}` : ''}
                 </DialogDescription>
               </DialogHeader>
 
@@ -386,19 +384,27 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
                   </div>
                 </div>
                 <div className="rounded-lg border border-border p-2.5">
-                  <div className="text-muted-foreground">เงินทอนตั้งต้น</div>
-                  <div className="text-base font-bold">{money(selectedShift.opening_cash)} ฿</div>
+                  <div className="text-muted-foreground">จำนวนบิล</div>
+                  <div className="text-base font-bold">{int(selectedShift.bill_count)} บิล</div>
+                  <div className="text-muted-foreground">
+                    ยกเลิก {int(selectedShift.void_count)} บิล
+                  </div>
                 </div>
                 <div className="rounded-lg border border-border p-2.5">
-                  <div className="text-muted-foreground">เงินสดที่ควรมี</div>
-                  <div className="text-base font-bold">{money(selectedShift.expected_cash)} ฿</div>
+                  <div className="text-muted-foreground">รับ-เบิกสต๊อก</div>
+                  <div className="text-sm font-bold text-emerald-700">
+                    รับเข้า +{int(selectedShift.stock_in_qty || 0)}
+                  </div>
+                  <div className="text-xs text-amber-700">
+                    เบิกออก -{int(selectedShift.stock_out_qty || 0)}
+                  </div>
                 </div>
                 <div className="rounded-lg border border-border p-2.5">
                   <div className="text-muted-foreground">เงินนับจริง / ส่วนต่าง</div>
                   <div className="text-base font-bold">
                     {selectedShift.actual_cash != null
                       ? `${money(selectedShift.actual_cash)} ฿`
-                      : 'ยังไม่ปิดกะ'}
+                      : 'ไม่ได้ระบุ'}
                   </div>
                   {selectedShift.cash_diff != null && (
                     <div
@@ -420,45 +426,109 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
 
               {selectedShift.note && (
                 <div className="rounded-lg bg-secondary/60 px-3 py-2 text-xs">
-                  <b>หมายเหตุกะ:</b> {selectedShift.note}
+                  <b>หมายเหตุ:</b> {selectedShift.note}
                 </div>
               )}
 
+              <div className="flex gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={detailTab === 'sales' ? 'default' : 'outline'}
+                  onClick={() => setDetailTab('sales')}
+                >
+                  <ReceiptText className="h-3.5 w-3.5" />
+                  รายการบิลขาย ({shiftSales.length})
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={detailTab === 'movements' ? 'default' : 'outline'}
+                  onClick={() => setDetailTab('movements')}
+                >
+                  <Boxes className="h-3.5 w-3.5" />
+                  รายการรับ-เบิกสต๊อก ({shiftMoves.length})
+                </Button>
+              </div>
+
               <div className="max-h-[45vh] overflow-auto rounded-lg border border-border">
-                {salesLoading ? (
+                {detailLoading ? (
                   <div className="py-8 text-center text-sm text-muted-foreground">
-                    กำลังโหลดรายการบิลในกะ...
+                    กำลังโหลดรายละเอียด...
                   </div>
-                ) : shiftSales.length ? (
+                ) : detailTab === 'sales' ? (
+                  shiftSales.length ? (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>เลขที่บิล</TableHead>
+                          <TableHead>เวลา</TableHead>
+                          <TableHead>ชำระด้วย</TableHead>
+                          <TableHead className="text-right">ยอดสุทธิ</TableHead>
+                          <TableHead>สถานะ</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {shiftSales.map((s) => (
+                          <TableRow key={s.id}>
+                            <TableCell className="font-mono text-xs font-medium">
+                              {s.receipt_no}
+                            </TableCell>
+                            <TableCell className="text-xs text-muted-foreground">
+                              {s.created_at}
+                            </TableCell>
+                            <TableCell className="text-xs">
+                              {s.payment === 'TRANSFER' ? 'โอนเงิน' : 'เงินสด'}
+                            </TableCell>
+                            <TableCell className="text-right font-medium">
+                              {money(s.total)}
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant={s.status === 'VOID' ? 'void' : 'ok'}>
+                                {s.status === 'VOID' ? 'ยกเลิก' : 'ปกติ'}
+                              </Badge>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  ) : (
+                    <div className="py-8 text-center text-sm text-muted-foreground">
+                      ไม่มีรายการขายในรอบนี้
+                    </div>
+                  )
+                ) : shiftMoves.length ? (
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead>เลขที่บิล</TableHead>
+                        <TableHead>เลขที่เอกสาร</TableHead>
                         <TableHead>เวลา</TableHead>
-                        <TableHead>ชำระด้วย</TableHead>
-                        <TableHead className="text-right">ยอดสุทธิ</TableHead>
-                        <TableHead>สถานะ</TableHead>
+                        <TableHead>ประเภท</TableHead>
+                        <TableHead>สินค้า</TableHead>
+                        <TableHead className="text-right">จำนวน</TableHead>
+                        <TableHead>ผู้ทำรายการ / หมายเหตุ</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {shiftSales.map((s) => (
-                        <TableRow key={s.id}>
-                          <TableCell className="font-mono text-xs font-medium">
-                            {s.receipt_no}
-                          </TableCell>
+                      {shiftMoves.map((m) => (
+                        <TableRow key={m.id}>
+                          <TableCell className="font-mono text-xs">{m.doc_no}</TableCell>
                           <TableCell className="text-xs text-muted-foreground">
-                            {s.created_at}
-                          </TableCell>
-                          <TableCell className="text-xs">
-                            {s.payment === 'TRANSFER' ? 'โอนเงิน' : 'เงินสด'}
-                          </TableCell>
-                          <TableCell className="text-right font-medium">
-                            {money(s.total)}
+                            {m.created_at}
                           </TableCell>
                           <TableCell>
-                            <Badge variant={s.status === 'VOID' ? 'void' : 'ok'}>
-                              {s.status === 'VOID' ? 'ยกเลิก' : 'ปกติ'}
+                            <Badge variant={m.type === 'IN' ? 'ok' : m.type === 'OUT' ? 'warn' : 'off'}>
+                              {MOVE_LABEL[m.type] || m.type}
                             </Badge>
+                          </TableCell>
+                          <TableCell className="text-xs font-medium">
+                            {[m.name, m.size && `เบอร์ ${m.size}`].filter(Boolean).join(' ') || '-'}
+                          </TableCell>
+                          <TableCell className="text-right font-medium">
+                            {m.qty > 0 ? `+${int(m.qty)}` : int(m.qty)} {m.unit}
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {[m.person, m.note].filter(Boolean).join(' · ') || '-'}
                           </TableCell>
                         </TableRow>
                       ))}
@@ -466,7 +536,7 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
                   </Table>
                 ) : (
                   <div className="py-8 text-center text-sm text-muted-foreground">
-                    ยังไม่มีรายการขายในกะนี้
+                    ไม่มีรายการรับ-เบิกสต๊อกในรอบนี้
                   </div>
                 )}
               </div>

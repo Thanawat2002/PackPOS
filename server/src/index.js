@@ -84,8 +84,12 @@ async function authShop(req, env) {
   if (byShop) return byShop;
   return env.DB.prepare(
     `SELECT s.id, s.code, s.name, s.plan, s.expires_at, s.max_devices, s.last_seen,
-            d.id AS device_id, d.last_seen AS device_last_seen, d.created_by AS device_user
-     FROM devices d JOIN shops s ON s.id = d.shop_id WHERE d.token_hash = ?`
+            d.id AS device_id, d.last_seen AS device_last_seen, d.created_by AS device_user,
+            CASE WHEN u.shop_id IS NULL THEN 'admin' WHEN u.parent_username != '' THEN 'staff' ELSE 'owner' END AS device_role
+     FROM devices d
+     JOIN shops s ON s.id = d.shop_id
+     LEFT JOIN admin_users u ON u.username = d.created_by
+     WHERE d.token_hash = ?`
   ).bind(hash).first();
 }
 
@@ -198,7 +202,7 @@ async function pull(req, env, shop) {
     if (rows.length === PULL_LIMIT) more = true;
     changes[n] = rows.map(({ seq, ...r }) => r);
   });
-  return json({ ok: true, changes, cursors: next, more, username: shop.device_user || '', license: licensePayload(shop) });
+  return json({ ok: true, changes, cursors: next, more, username: shop.device_user || '', account_role: shop.device_role || '', license: licensePayload(shop) });
 }
 
 async function redeemLicense(req, env, shop) {
@@ -819,6 +823,32 @@ async function adminRotateToken(env, code) {
   return json({ ok: true, token });
 }
 
+async function adminDeleteShop(env, code) {
+  const upper = String(code || '').trim().toUpperCase();
+  const shop = await env.DB.prepare('SELECT id, code, name FROM shops WHERE code = ?').bind(upper).first();
+  if (!shop) return fail(404, `ไม่พบสาขา ${upper}`);
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM sale_items WHERE shop_id = ?').bind(shop.id),
+    env.DB.prepare('DELETE FROM sales WHERE shop_id = ?').bind(shop.id),
+    env.DB.prepare('DELETE FROM shifts WHERE shop_id = ?').bind(shop.id),
+    env.DB.prepare('DELETE FROM movements WHERE shop_id = ?').bind(shop.id),
+    env.DB.prepare('DELETE FROM products WHERE shop_id = ?').bind(shop.id),
+    env.DB.prepare('DELETE FROM shop_settings WHERE shop_id = ?').bind(shop.id),
+    env.DB.prepare('DELETE FROM devices WHERE shop_id = ?').bind(shop.id),
+    env.DB.prepare('DELETE FROM user_shops WHERE shop_id = ?').bind(shop.id),
+    env.DB.prepare(
+      `UPDATE admin_users
+       SET shop_id = COALESCE(
+         (SELECT us.shop_id FROM user_shops us WHERE us.username = admin_users.username AND us.shop_id != ? LIMIT 1),
+         shop_id
+       )
+       WHERE shop_id = ?`
+    ).bind(shop.id, shop.id),
+    env.DB.prepare('DELETE FROM shops WHERE id = ?').bind(shop.id),
+  ]);
+  return json({ ok: true, deleted: { id: shop.id, code: shop.code, name: shop.name } });
+}
+
 function resolveScopeIds(who, requestedShop) {
   const reqId = (requestedShop || '').trim();
   if (who?.allowedShopIds) {
@@ -992,7 +1022,11 @@ async function adminShifts(env, url, who) {
             sh.device_no, sh.staff, sh.status, sh.opened_at, sh.closed_at,
             sh.opening_cash, sh.cash_sales, sh.transfer_sales, sh.total_sales,
             sh.discount_total, sh.bill_count, sh.void_count,
-            sh.expected_cash, sh.actual_cash, sh.cash_diff, sh.note, sh.updated_at
+            sh.expected_cash, sh.actual_cash, sh.cash_diff, sh.note, sh.updated_at,
+            (SELECT COUNT(*) FROM movements m WHERE m.shop_id = sh.shop_id AND m.type = 'IN' AND m.created_at >= sh.opened_at AND (sh.closed_at IS NULL OR m.created_at <= sh.closed_at)) AS stock_in_count,
+            (SELECT COALESCE(SUM(m.qty), 0) FROM movements m WHERE m.shop_id = sh.shop_id AND m.type = 'IN' AND m.created_at >= sh.opened_at AND (sh.closed_at IS NULL OR m.created_at <= sh.closed_at)) AS stock_in_qty,
+            (SELECT COUNT(*) FROM movements m WHERE m.shop_id = sh.shop_id AND m.type = 'OUT' AND m.created_at >= sh.opened_at AND (sh.closed_at IS NULL OR m.created_at <= sh.closed_at)) AS stock_out_count,
+            (SELECT COALESCE(SUM(ABS(m.qty)), 0) FROM movements m WHERE m.shop_id = sh.shop_id AND m.type = 'OUT' AND m.created_at >= sh.opened_at AND (sh.closed_at IS NULL OR m.created_at <= sh.closed_at)) AS stock_out_qty
      FROM shifts sh
      LEFT JOIN shops s ON s.id = sh.shop_id
      WHERE (sh.opened_at >= ? AND sh.opened_at < ? OR sh.status = 'OPEN')${sf.sql}${st.sql}${stf.sql}
@@ -1035,16 +1069,28 @@ async function adminShifts(env, url, who) {
 }
 
 async function adminShiftSales(env, shiftId, who) {
-  const sh = await env.DB.prepare('SELECT id, shop_id FROM shifts WHERE id = ?').bind(shiftId).first();
-  if (!sh) return fail(404, 'ไม่พบข้อมูลกะนี้');
+  const sh = await env.DB.prepare('SELECT id, shop_id, opened_at, closed_at FROM shifts WHERE id = ?').bind(shiftId).first();
+  if (!sh) return fail(404, 'ไม่พบข้อมูลรอบการทำงานนี้');
   if (who?.allowedShopIds && !who.allowedShopIds.has(sh.shop_id)) {
-    return fail(403, 'ไม่มีสิทธิ์ดูข้อมูลกะนี้');
+    return fail(403, 'ไม่มีสิทธิ์ดูข้อมูลรอบการทำงานนี้');
   }
-  const { results } = await env.DB.prepare(
-    `SELECT id, shop_id, receipt_no, total, discount, note, paid, change, payment, status, void_reason, voided_at, staff, created_at
-     FROM sales WHERE shift_id = ? ORDER BY created_at DESC LIMIT 500`
-  ).bind(shiftId).all();
-  return json({ ok: true, sales: results || [] });
+  const [salesRes, movesRes] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT id, shop_id, receipt_no, total, discount, note, paid, change, payment, status, void_reason, voided_at, staff, created_at
+       FROM sales WHERE shift_id = ? ORDER BY created_at DESC LIMIT 500`
+    ).bind(shiftId),
+    env.DB.prepare(
+      `SELECT m.id, m.doc_no, m.type, m.qty, m.balance_after, m.person, m.note, m.created_at,
+              COALESCE(p.name, '') AS name, COALESCE(p.size, '') AS size, COALESCE(p.unit, 'ใบ') AS unit
+       FROM movements m
+       LEFT JOIN products p ON p.id = m.product_id
+       WHERE m.shop_id = ? AND m.type IN ('IN', 'OUT', 'ADJUST')
+         AND m.created_at >= ?
+         AND (? IS NULL OR m.created_at <= ?)
+       ORDER BY m.created_at DESC LIMIT 300`
+    ).bind(sh.shop_id, sh.opened_at, sh.closed_at || null, sh.closed_at || null),
+  ]);
+  return json({ ok: true, sales: salesRes.results || [], movements: movesRes.results || [] });
 }
 
 async function route(req, env) {
@@ -1091,6 +1137,8 @@ async function route(req, env) {
         // เส้นทางด้านล่างเฉพาะผู้ดูแลระบบ (admin) เท่านั้น
         if (who.role !== 'admin') return fail(403, 'เฉพาะผู้ดูแลระบบเท่านั้น');
         if (path === '/api/admin/shops' && req.method === 'POST') return adminCreateShop(req, env);
+        const ds = path.match(/^\/api\/admin\/shops\/([A-Za-z0-9]+)$/);
+        if (ds && req.method === 'DELETE') return adminDeleteShop(env, ds[1]);
         const m = path.match(/^\/api\/admin\/shops\/([A-Za-z0-9]+)\/token$/);
         if (m && req.method === 'POST') return adminRotateToken(env, m[1]);
         const ml = path.match(/^\/api\/admin\/shops\/([A-Za-z0-9]+)\/license$/);
@@ -1118,7 +1166,7 @@ async function route(req, env) {
       const shop = await authShop(req, env);
       if (!shop) return fail(401, 'token ไม่ถูกต้อง');
       await touchShop(req, env, shop);
-      if (path === '/api/me') return json({ ok: true, username: shop.device_user || '', shop: { id: shop.id, code: shop.code, name: shop.name }, license: licensePayload(shop) });
+      if (path === '/api/me') return json({ ok: true, username: shop.device_user || '', account_role: shop.device_role || '', shop: { id: shop.id, code: shop.code, name: shop.name }, license: licensePayload(shop) });
       if (path === '/api/license/redeem' && req.method === 'POST') return redeemLicense(req, env, shop);
       if (path === '/api/push' && req.method === 'POST') return push(req, env, shop);
       if (path === '/api/pull' && req.method === 'POST') return pull(req, env, shop);
