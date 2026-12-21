@@ -866,25 +866,58 @@ export function PosPage({
 
       {/* Enlarged PromptPay QR Modal */}
       <Dialog open={qrOpen} onOpenChange={setQrOpen}>
-        <DialogContent className="w-[min(360px,92vw)] text-center">
-          <DialogHeader className="items-center pr-0">
-            <DialogTitle>สแกนจ่ายพร้อมเพย์</DialogTitle>
+        <DialogContent className="w-[min(360px,94vw)] overflow-hidden p-0 text-center">
+          <DialogHeader className="sr-only">
+            <DialogTitle>สแกน QR เพื่อโอนเข้าบัญชี</DialogTitle>
           </DialogHeader>
           {qrUrl && (
-            <div className="flex flex-col items-center gap-3">
-              <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs">
-                <img src={qrUrl} alt="PromptPay QR" className="h-60 w-60" />
-              </div>
-              <div>
-                <div className="text-sm text-muted-foreground">{settings.shop_name}</div>
-                <div className="text-3xl font-extrabold tabular-nums text-emerald-700">
-                  {money(total)} ฿
+            <div className="flex flex-col bg-white">
+              {/* Top THAI QR PAYMENT Header */}
+              <div className="flex items-center justify-center gap-3 bg-[#103866] px-5 py-3.5 text-white">
+                <img
+                  src="/thai-qr-logo.png"
+                  alt="THAI QR"
+                  className="h-10 w-10 shrink-0 rounded-md object-contain"
+                />
+                <div className="text-left leading-none">
+                  <div className="text-lg font-extrabold tracking-wider">THAI QR</div>
+                  <div className="mt-0.5 text-sm font-semibold tracking-[0.14em] text-white/90">
+                    PAYMENT
+                  </div>
                 </div>
-                <div className="mt-0.5 font-mono text-xs text-muted-foreground">
+              </div>
+
+              {/* Card Body */}
+              <div className="flex flex-col items-center px-5 pb-4 pt-4">
+                <img
+                  src="/promptpay-banner.png"
+                  alt="PromptPay"
+                  className="mb-2.5 h-16 w-auto max-w-[224px] object-contain"
+                />
+
+                <img src={qrUrl} alt="PromptPay QR" className="h-56 w-56" />
+
+                <div className="mt-2.5 text-sm font-semibold text-[#16A085]">
+                  สแกน QR เพื่อโอนเข้าบัญชี
+                </div>
+                <div className="mt-1 text-base font-bold text-slate-900">
+                  ชื่อ: {settings.shop_name}
+                </div>
+                <div className="mt-0.5 font-mono text-sm text-slate-600">
                   พร้อมเพย์: {formatPromptPayId(settings.promptpay_id)}
                 </div>
+                <div className="mt-1.5 text-2xl font-extrabold tabular-nums text-[#0D3B66]">
+                  {money(total)} ฿
+                </div>
               </div>
-              <div className="flex w-full gap-2">
+
+              {/* Footer Strip */}
+              <div className="border-t-2 border-[#16A085] bg-slate-50/70 px-4 py-2.5 text-xs text-slate-500">
+                Accepts all banks | รับเงินได้จากทุกธนาคาร
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex gap-2 border-t border-slate-200 bg-white p-3">
                 <Button variant="outline" className="flex-1" onClick={() => setQrOpen(false)}>
                   ปิด
                 </Button>

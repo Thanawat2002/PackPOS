@@ -55,18 +55,60 @@ export function generatePromptPayPayload(rawId: string, amount?: number): string
   return body + crc16CcittFalse(body);
 }
 
+let cachedLogo: HTMLImageElement | null = null;
+
+function loadThaiQrLogo(): Promise<HTMLImageElement | null> {
+  if (cachedLogo) return Promise.resolve(cachedLogo);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      cachedLogo = img;
+      resolve(img);
+    };
+    img.onerror = () => resolve(null);
+    img.src = '/thai-qr-center.png';
+  });
+}
+
 export async function generatePromptPayQrDataUrl(
   rawId: string,
   amount?: number,
-  width = 240
+  width = 280
 ): Promise<string | null> {
   const payload = generatePromptPayPayload(rawId, amount);
   if (!payload) return null;
-  return QRCode.toDataURL(payload, {
-    errorCorrectionLevel: 'M',
+
+  if (typeof document === 'undefined') {
+    return QRCode.toDataURL(payload, {
+      errorCorrectionLevel: 'H',
+      margin: 2,
+      width,
+    });
+  }
+
+  const canvas = document.createElement('canvas');
+  await QRCode.toCanvas(canvas, payload, {
+    errorCorrectionLevel: 'H',
     margin: 2,
     width,
+    color: {
+      dark: '#000000',
+      light: '#FFFFFF',
+    },
   });
+
+  const ctx = canvas.getContext('2d');
+  const logo = await loadThaiQrLogo();
+  if (ctx && logo) {
+    const size = canvas.width;
+    const logoSize = Math.round(size * 0.22);
+    const x = Math.round((size - logoSize) / 2);
+    const y = Math.round((size - logoSize) / 2);
+
+    ctx.drawImage(logo, x, y, logoSize, logoSize);
+  }
+
+  return canvas.toDataURL('image/png');
 }
 
 export function formatPromptPayId(rawId: string): string {
