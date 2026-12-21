@@ -28,11 +28,12 @@ import { int, money, r2, sortProducts } from '@/lib/format';
 import { formatPromptPayId, generatePromptPayQrDataUrl } from '@/lib/promptpay';
 import { buildReceipt } from '@/lib/slip';
 import { cn } from '@/lib/utils';
-import type { Product, Sale, SettingsMap } from '@/types';
+import type { Product, Sale, SettingsMap, Shift } from '@/types';
 
 interface PosPageProps {
   products: Product[];
   staffList: string[];
+  activeShift: Shift | null;
   settings: SettingsMap;
   readOnly: boolean;
   onRefresh: () => void;
@@ -44,6 +45,7 @@ type StockFilter = 'all' | 'in' | 'low';
 export function PosPage({
   products,
   staffList,
+  activeShift,
   settings,
   readOnly,
   onRefresh,
@@ -56,7 +58,13 @@ export function PosPage({
   const [note, setNote] = useState('');
   const [payment, setPayment] = useState<'CASH' | 'TRANSFER'>('CASH');
   const [paid, setPaid] = useState('');
-  const [staff, setStaff] = useState('');
+  const [staff, setStaff] = useState(activeShift?.staff || '');
+
+  useEffect(() => {
+    if (activeShift?.staff) {
+      setStaff(activeShift.staff);
+    }
+  }, [activeShift?.id, activeShift?.staff]);
   const [autoPrint, setAutoPrint] = useState(true);
   const [showExtras, setShowExtras] = useState(false);
   const [mobileCartOpen, setMobileCartOpen] = useState(false);

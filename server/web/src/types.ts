@@ -17,7 +17,7 @@ export interface MeResponse {
   shops: ShopBrief[];
 }
 
-export type PageId = 'overview' | 'stock' | 'sales' | 'staff' | 'shops';
+export type PageId = 'overview' | 'stock' | 'sales' | 'shifts' | 'staff' | 'shops';
 
 export type RangeId = 'today' | 'yesterday' | '7' | '30' | 'month';
 
@@ -110,13 +110,54 @@ export interface SaleItem {
   subtotal: number;
 }
 
+export interface Shift {
+  id: string;
+  shop_id: string;
+  shop_code?: string;
+  shop_name?: string;
+  device_no: number;
+  staff: string;
+  status: 'OPEN' | 'CLOSED' | string;
+  opened_at: string;
+  closed_at: string | null;
+  opening_cash: number;
+  cash_sales: number;
+  transfer_sales: number;
+  total_sales: number;
+  discount_total: number;
+  bill_count: number;
+  void_count: number;
+  expected_cash: number;
+  actual_cash: number | null;
+  cash_diff: number | null;
+  note: string;
+  updated_at: string;
+}
+
 export interface BranchAccount {
   username: string;
   shop_code: string;
   shop_name: string;
   shops?: ShopBrief[];
+  allow_branch_switch?: boolean;
+  device_count?: number;
   created_at: string;
   locked_until?: string | null;
+}
+
+export interface AccountDevice {
+  id: string;
+  shop_id: string;
+  shop_code: string;
+  shop_name: string;
+  device_no: number;
+  created_by: string;
+  account_type: 'owner' | 'staff';
+  device_name: string;
+  platform: string;
+  app_version: string;
+  last_seen: string | null;
+  created_at: string;
 }
 
 export interface LicenseKey {

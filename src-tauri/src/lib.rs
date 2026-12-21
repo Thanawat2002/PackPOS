@@ -12,8 +12,9 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use db::{
-    AddMovementInput, CreateSaleInput, Db, Movement, MovementFilter, Product, Sale,
-    SalesFilter, SalesItemSummaryRow, SalesSummary, SaveProductInput,
+    AddMovementInput, CloseShiftInput, CreateSaleInput, Db, Movement, MovementFilter,
+    OpenShiftInput, Product, Sale, SalesFilter, SalesItemSummaryRow, SalesSummary,
+    SaveProductInput, Shift,
 };
 use license::LicenseStatus;
 use sync::{ConnectInput, ConnectResult, LoginCreds, SyncStatus};
@@ -73,6 +74,7 @@ struct SyncConfigView {
     device_no: String,
     shop_code: String,
     shop_label: String,
+    username: String,
     connected: bool,
 }
 
@@ -270,6 +272,51 @@ fn save_staff(
     Ok(clean)
 }
 
+// ---------- Shifts ----------
+#[tauri::command]
+fn get_active_shift(state: State<'_, AppState>) -> Result<Option<Shift>, String> {
+    state.db.lock().map_err(|_| "DB lock error")?.get_active_shift()
+}
+
+#[tauri::command]
+fn open_shift(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    input: OpenShiftInput,
+) -> Result<Shift, String> {
+    let sh = {
+        let guard = state.db.lock().map_err(|_| "DB lock error")?;
+        license::assert_writable(&guard)?;
+        guard.open_shift(input)?
+    };
+    spawn_kick_sync(&state, app);
+    Ok(sh)
+}
+
+#[tauri::command]
+fn close_shift(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    input: CloseShiftInput,
+) -> Result<Shift, String> {
+    let sh = {
+        let guard = state.db.lock().map_err(|_| "DB lock error")?;
+        license::assert_writable(&guard)?;
+        guard.close_shift(input)?
+    };
+    spawn_kick_sync(&state, app);
+    Ok(sh)
+}
+
+#[tauri::command]
+fn list_shifts(state: State<'_, AppState>, limit: Option<i64>) -> Result<Vec<Shift>, String> {
+    state
+        .db
+        .lock()
+        .map_err(|_| "DB lock error")?
+        .list_shifts(limit.unwrap_or(50))
+}
+
 // ---------- Sync & License ----------
 #[tauri::command]
 fn sync_config(state: State<'_, AppState>) -> Result<SyncConfigView, String> {
@@ -278,6 +325,7 @@ fn sync_config(state: State<'_, AppState>) -> Result<SyncConfigView, String> {
         device_no: c.device_no,
         shop_code: c.shop_code.clone(),
         shop_label: c.shop_label,
+        username: c.logged_in_user,
         connected: !c.token.is_empty() && !c.shop_code.is_empty(),
     })
 }
@@ -319,7 +367,10 @@ async fn sync_now(state: State<'_, AppState>, app: AppHandle) -> Result<SyncStat
 #[tauri::command]
 fn sync_logout(state: State<'_, AppState>, app: AppHandle) -> Result<bool, String> {
     let mut guard = state.db.lock().map_err(|_| "DB lock error")?;
-    let printer_name = guard.get_settings().get("printer").cloned().unwrap_or_default();
+    let settings = guard.get_settings();
+    let printer_name = settings.get("printer").cloned().unwrap_or_default();
+    let paper_width = settings.get("paper_width").cloned().unwrap_or_default();
+    let device_id = guard.get_sync_config().device_id;
     let file = guard.path.clone();
     let backup_path = PathBuf::from(format!("{}.before-logout", file.display()));
     let _ = guard.backup(&backup_path);
@@ -330,6 +381,12 @@ fn sync_logout(state: State<'_, AppState>, app: AppHandle) -> Result<bool, Strin
     guard.reopen()?;
     if !printer_name.is_empty() {
         let _ = guard.set_local("printer", &printer_name);
+    }
+    if !paper_width.is_empty() {
+        let _ = guard.set_local("paper_width", &paper_width);
+    }
+    if !device_id.is_empty() {
+        let _ = guard.set_local("device_id", &device_id);
     }
     let st = sync::build_status(&guard, "off", "", false);
     sync::emit_status(&app, &st);
@@ -463,6 +520,10 @@ pub fn run() {
             save_settings,
             list_staff,
             save_staff,
+            get_active_shift,
+            open_shift,
+            close_shift,
+            list_shifts,
             sync_config,
             sync_status,
             sync_shops,

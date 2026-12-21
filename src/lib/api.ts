@@ -10,6 +10,7 @@ import type {
   SalesSummary,
   SaveProductInput,
   SettingsMap,
+  Shift,
   ShopInfo,
   SyncConfigView,
   SyncStatus,
@@ -52,6 +53,13 @@ export const api = {
   saveSettings: (settings: Partial<SettingsMap>) => invoke<void>('save_settings', { settings }),
   listStaff: () => invoke<string[]>('list_staff'),
   saveStaff: (names: string[]) => invoke<string[]>('save_staff', { names }),
+
+  getActiveShift: () => invoke<Shift | null>('get_active_shift'),
+  openShift: (input: { staff: string; opening_cash?: number; note?: string }) =>
+    invoke<Shift>('open_shift', { input }),
+  closeShift: (input: { shift_id: string; actual_cash: number; note?: string }) =>
+    invoke<Shift>('close_shift', { input }),
+  listShifts: (limit = 50) => invoke<Shift[]>('list_shifts', { limit }),
 
   syncConfig: () => invoke<SyncConfigView>('sync_config'),
   syncStatus: () => invoke<SyncStatus>('sync_status'),

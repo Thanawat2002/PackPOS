@@ -7,10 +7,11 @@ import { PosPage } from '@/components/PosPage';
 import { PrintPreviewModal } from '@/components/PrintPreviewModal';
 import { ProductsPage } from '@/components/ProductsPage';
 import { SettingsPage } from '@/components/SettingsPage';
+import { ShiftModal } from '@/components/ShiftModal';
 import { Sidebar } from '@/components/Sidebar';
 import { StockPage } from '@/components/StockPage';
 import { api } from '@/lib/api';
-import type { DesktopPage, Product, SettingsMap, SyncStatus } from '@/types';
+import type { DesktopPage, Product, SettingsMap, Shift, SyncStatus } from '@/types';
 
 const DEFAULT_SETTINGS: SettingsMap = {
   shop_name: 'PackPOS',
@@ -36,21 +37,25 @@ export default function App() {
   const [staffList, setStaffList] = useState<string[]>([]);
   const [settings, setSettings] = useState<SettingsMap>(DEFAULT_SETTINGS);
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+  const [activeShift, setActiveShift] = useState<Shift | null>(null);
+  const [shiftModalOpen, setShiftModalOpen] = useState(false);
   const [preview, setPreview] = useState<{ title: string; html: string } | null>(null);
   const [updateAvailable, setUpdateAvailable] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     try {
-      const [prods, staff, sets, st] = await Promise.all([
+      const [prods, staff, sets, st, sh] = await Promise.all([
         api.listProducts(true),
         api.listStaff(),
         api.getSettings(),
         api.syncStatus(),
+        api.getActiveShift().catch(() => null),
       ]);
       setProducts(prods);
       setStaffList(staff);
       setSettings({ ...DEFAULT_SETTINGS, ...sets });
       setSyncStatus(st);
+      setActiveShift(sh);
     } catch (err) {
       toast.error(String(err));
     }
@@ -138,6 +143,8 @@ export default function App() {
         page={page}
         onNavigate={setPage}
         syncStatus={syncStatus}
+        activeShift={activeShift}
+        onOpenShiftModal={() => setShiftModalOpen(true)}
         onSyncNow={() => api.syncNow().catch(() => {})}
         version={version}
         updateAvailable={updateAvailable}
@@ -149,6 +156,7 @@ export default function App() {
           <PosPage
             products={products}
             staffList={staffList}
+            activeShift={activeShift}
             settings={settings}
             readOnly={readOnly}
             onRefresh={loadData}
@@ -179,6 +187,7 @@ export default function App() {
           <SettingsPage
             settings={settings}
             staffList={staffList}
+            username={syncStatus?.username || ''}
             license={syncStatus?.license || null}
             onRefresh={loadData}
             onLogout={() => setConnected(false)}
@@ -188,6 +197,17 @@ export default function App() {
         )}
       </main>
 
+      <ShiftModal
+        open={shiftModalOpen}
+        onOpenChange={setShiftModalOpen}
+        activeShift={activeShift}
+        staffList={staffList}
+        loggedInUser={syncStatus?.username || ''}
+        settings={settings}
+        readOnly={readOnly}
+        onChanged={loadData}
+        onPreview={setPreview}
+      />
       <PrintPreviewModal preview={preview} onClose={() => setPreview(null)} />
       <Toaster position="bottom-center" richColors />
     </div>

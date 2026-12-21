@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA_V4: &str = r#"
   CREATE TABLE IF NOT EXISTS products (
@@ -38,7 +38,29 @@ const SCHEMA_V4: &str = r#"
     void_reason TEXT NOT NULL DEFAULT '',
     voided_at TEXT,
     staff TEXT NOT NULL DEFAULT '',
+    shift_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS shifts (
+    id TEXT PRIMARY KEY,
+    shop_id TEXT NOT NULL DEFAULT '',
+    device_no INTEGER NOT NULL DEFAULT 1,
+    staff TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'OPEN',
+    opened_at TEXT NOT NULL,
+    closed_at TEXT,
+    opening_cash REAL NOT NULL DEFAULT 0,
+    cash_sales REAL NOT NULL DEFAULT 0,
+    transfer_sales REAL NOT NULL DEFAULT 0,
+    total_sales REAL NOT NULL DEFAULT 0,
+    discount_total REAL NOT NULL DEFAULT 0,
+    bill_count INTEGER NOT NULL DEFAULT 0,
+    void_count INTEGER NOT NULL DEFAULT 0,
+    expected_cash REAL NOT NULL DEFAULT 0,
+    actual_cash REAL,
+    cash_diff REAL,
+    note TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS sale_items (
@@ -84,6 +106,8 @@ const SCHEMA_V4: &str = r#"
   CREATE INDEX IF NOT EXISTS idx_mov_shop_created ON movements(shop_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_mov_product ON movements(product_id);
   CREATE INDEX IF NOT EXISTS idx_sales_shop_created ON sales(shop_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_sales_shift ON sales(shift_id);
+  CREATE INDEX IF NOT EXISTS idx_shifts_shop_opened ON shifts(shop_id, opened_at);
   CREATE INDEX IF NOT EXISTS idx_items_sale ON sale_items(sale_id);
 "#;
 
@@ -108,6 +132,7 @@ pub const SYNC_TABLE_NAMES: &[&str] = &[
     "sales",
     "sale_items",
     "movements",
+    "shifts",
 ];
 
 fn r2(n: f64) -> f64 {
@@ -273,6 +298,43 @@ pub struct SalesItemSummaryRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Shift {
+    pub id: String,
+    pub shop_id: String,
+    pub device_no: i64,
+    pub staff: String,
+    pub status: String,
+    pub opened_at: String,
+    pub closed_at: Option<String>,
+    pub opening_cash: f64,
+    pub cash_sales: f64,
+    pub transfer_sales: f64,
+    pub total_sales: f64,
+    pub discount_total: f64,
+    pub bill_count: i64,
+    pub void_count: i64,
+    pub expected_cash: f64,
+    pub actual_cash: Option<f64>,
+    pub cash_diff: Option<f64>,
+    pub note: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct OpenShiftInput {
+    pub staff: String,
+    pub opening_cash: Option<f64>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CloseShiftInput {
+    pub shift_id: String,
+    pub actual_cash: f64,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncConfig {
     pub server_url: String,
     pub token: String,
@@ -281,6 +343,7 @@ pub struct SyncConfig {
     pub shop_id: String,
     pub shop_code: String,
     pub shop_label: String,
+    pub logged_in_user: String,
     pub last_sync: String,
     pub last_error: String,
 }
@@ -376,10 +439,58 @@ impl Db {
                         .map_err(|e| e.to_string())?;
                 }
             }
+            if version < 6 {
+                let mut stmt = self
+                    .conn
+                    .prepare("PRAGMA table_info(sales)")
+                    .map_err(|e| e.to_string())?;
+                let cols: Vec<String> = stmt
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .map_err(|e| e.to_string())?
+                    .filter_map(Result::ok)
+                    .collect();
+                if !cols.iter().any(|c| c == "shift_id") {
+                    self.conn
+                        .execute("ALTER TABLE sales ADD COLUMN shift_id TEXT NOT NULL DEFAULT ''", [])
+                        .map_err(|e| e.to_string())?;
+                }
+                self.conn
+                    .execute_batch(
+                        "CREATE TABLE IF NOT EXISTS shifts (
+                          id TEXT PRIMARY KEY,
+                          shop_id TEXT NOT NULL DEFAULT '',
+                          device_no INTEGER NOT NULL DEFAULT 1,
+                          staff TEXT NOT NULL DEFAULT '',
+                          status TEXT NOT NULL DEFAULT 'OPEN',
+                          opened_at TEXT NOT NULL,
+                          closed_at TEXT,
+                          opening_cash REAL NOT NULL DEFAULT 0,
+                          cash_sales REAL NOT NULL DEFAULT 0,
+                          transfer_sales REAL NOT NULL DEFAULT 0,
+                          total_sales REAL NOT NULL DEFAULT 0,
+                          discount_total REAL NOT NULL DEFAULT 0,
+                          bill_count INTEGER NOT NULL DEFAULT 0,
+                          void_count INTEGER NOT NULL DEFAULT 0,
+                          expected_cash REAL NOT NULL DEFAULT 0,
+                          actual_cash REAL,
+                          cash_diff REAL,
+                          note TEXT NOT NULL DEFAULT '',
+                          updated_at TEXT NOT NULL
+                        );",
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
         }
         let _ = self
             .conn
             .execute("CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode)", []);
+        let _ = self
+            .conn
+            .execute("CREATE INDEX IF NOT EXISTS idx_sales_shift ON sales(shift_id)", []);
+        let _ = self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_shifts_shop_opened ON shifts(shop_id, opened_at)",
+            [],
+        );
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(|e| e.to_string())?;
@@ -785,6 +896,17 @@ impl Db {
 
         let sale_id = new_uuid();
         let sid = self.shop_id();
+        let device_no = self.get_local("device_no", "1").parse::<i64>().unwrap_or(1);
+        let shift_id: String = self
+            .conn
+            .query_row(
+                "SELECT id FROM shifts WHERE shop_id = ?1 AND device_no = ?2 AND status = 'OPEN' ORDER BY opened_at DESC LIMIT 1",
+                params![sid, device_no],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None)
+            .unwrap_or_default();
         let receipt_no = self.next_no("sales", "R")?;
         let change = r2(paid - total);
         let note = s.note.unwrap_or_default().trim().to_string();
@@ -794,11 +916,11 @@ impl Db {
 
         self.conn
             .execute(
-                "INSERT INTO sales (id,shop_id,receipt_no,total,discount,note,paid,change,payment,staff,created_at,updated_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                "INSERT INTO sales (id,shop_id,receipt_no,total,discount,note,paid,change,payment,staff,shift_id,created_at,updated_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
                 params![
                     sale_id, sid, receipt_no, total, discount, note, paid, change, payment, staff,
-                    created_at, updated_at
+                    shift_id, created_at, updated_at
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -1172,6 +1294,194 @@ impl Db {
         Ok(clean)
     }
 
+    // ---------- shifts ----------
+    fn compute_shift_totals(&self, shift_id: &str) -> Result<(f64, f64, f64, f64, i64, i64), String> {
+        self.conn
+            .query_row(
+                "SELECT
+                   COALESCE(SUM(CASE WHEN status='PAID' AND payment='CASH' THEN total ELSE 0 END), 0),
+                   COALESCE(SUM(CASE WHEN status='PAID' AND payment='TRANSFER' THEN total ELSE 0 END), 0),
+                   COALESCE(SUM(CASE WHEN status='PAID' THEN total ELSE 0 END), 0),
+                   COALESCE(SUM(CASE WHEN status='PAID' THEN discount ELSE 0 END), 0),
+                   COUNT(CASE WHEN status='PAID' THEN 1 END),
+                   COUNT(CASE WHEN status='VOID' THEN 1 END)
+                 FROM sales WHERE shift_id = ?1",
+                [shift_id],
+                |r| {
+                    Ok((
+                        r2(r.get::<_, f64>(0)?),
+                        r2(r.get::<_, f64>(1)?),
+                        r2(r.get::<_, f64>(2)?),
+                        r2(r.get::<_, f64>(3)?),
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                    ))
+                },
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    fn row_to_shift(r: &rusqlite::Row<'_>) -> rusqlite::Result<Shift> {
+        Ok(Shift {
+            id: r.get(0)?,
+            shop_id: r.get(1)?,
+            device_no: r.get(2)?,
+            staff: r.get(3)?,
+            status: r.get(4)?,
+            opened_at: r.get(5)?,
+            closed_at: r.get(6)?,
+            opening_cash: r.get(7)?,
+            cash_sales: r.get(8)?,
+            transfer_sales: r.get(9)?,
+            total_sales: r.get(10)?,
+            discount_total: r.get(11)?,
+            bill_count: r.get(12)?,
+            void_count: r.get(13)?,
+            expected_cash: r.get(14)?,
+            actual_cash: r.get(15)?,
+            cash_diff: r.get(16)?,
+            note: r.get(17)?,
+            updated_at: r.get(18)?,
+        })
+    }
+
+    fn hydrate_open_shift(&self, mut sh: Shift) -> Result<Shift, String> {
+        if sh.status == "OPEN" {
+            let (cash, transfer, total, disc, bills, voids) = self.compute_shift_totals(&sh.id)?;
+            sh.cash_sales = cash;
+            sh.transfer_sales = transfer;
+            sh.total_sales = total;
+            sh.discount_total = disc;
+            sh.bill_count = bills;
+            sh.void_count = voids;
+            sh.expected_cash = r2(sh.opening_cash + cash);
+        }
+        Ok(sh)
+    }
+
+    pub fn get_active_shift(&self) -> Result<Option<Shift>, String> {
+        let sid = self.shop_id();
+        let device_no = self.get_local("device_no", "1").parse::<i64>().unwrap_or(1);
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at
+                 FROM shifts WHERE shop_id = ?1 AND device_no = ?2 AND status = 'OPEN' ORDER BY opened_at DESC LIMIT 1",
+                params![sid, device_no],
+                Self::row_to_shift,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        match row {
+            Some(sh) => Ok(Some(self.hydrate_open_shift(sh)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn open_shift(&self, input: OpenShiftInput) -> Result<Shift, String> {
+        let staff = input.staff.trim().to_string();
+        if staff.is_empty() {
+            return Err("กรุณาระบุชื่อพนักงานเปิดกะ".to_string());
+        }
+        let opening_cash = r2(input.opening_cash.unwrap_or(0.0));
+        if !opening_cash.is_finite() || opening_cash < 0.0 {
+            return Err("เงินทอนตั้งต้นต้องไม่ติดลบ".to_string());
+        }
+        if self.get_active_shift()?.is_some() {
+            return Err("เครื่องนี้มีกะที่เปิดอยู่แล้ว กรุณาปิดกะเดิมก่อน".to_string());
+        }
+        let id = new_uuid();
+        let sid = self.shop_id();
+        let device_no = self.get_local("device_no", "1").parse::<i64>().unwrap_or(1);
+        let opened_at = now_local();
+        let updated_at = now_iso();
+        let note = input.note.unwrap_or_default().trim().to_string();
+        self.conn
+            .execute(
+                "INSERT INTO shifts (id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at)
+                 VALUES (?1,?2,?3,?4,'OPEN',?5,NULL,?6,0,0,0,0,0,0,?6,NULL,NULL,?7,?8)",
+                params![id, sid, device_no, staff, opened_at, opening_cash, note, updated_at],
+            )
+            .map_err(|e| e.to_string())?;
+        self.enqueue("shifts", &id)?;
+        self.get_active_shift()?
+            .ok_or_else(|| "เปิดกะไม่สำเร็จ".to_string())
+    }
+
+    pub fn close_shift(&self, input: CloseShiftInput) -> Result<Shift, String> {
+        let actual_cash = r2(input.actual_cash);
+        if !actual_cash.is_finite() || actual_cash < 0.0 {
+            return Err("ยอดเงินสดที่นับได้ต้องไม่ติดลบ".to_string());
+        }
+        let sh = self
+            .conn
+            .query_row(
+                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at
+                 FROM shifts WHERE id = ?1",
+                [&input.shift_id],
+                Self::row_to_shift,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "ไม่พบข้อมูลกะนี้".to_string())?;
+        if sh.status != "OPEN" {
+            return Err("กะนี้ถูกปิดไปแล้ว".to_string());
+        }
+        let (cash, transfer, total, disc, bills, voids) = self.compute_shift_totals(&sh.id)?;
+        let expected_cash = r2(sh.opening_cash + cash);
+        let cash_diff = r2(actual_cash - expected_cash);
+        let closed_at = now_local();
+        let updated_at = now_iso();
+        let note_in = input.note.unwrap_or_default().trim().to_string();
+        let final_note = if note_in.is_empty() {
+            sh.note.clone()
+        } else if sh.note.is_empty() {
+            note_in
+        } else {
+            format!("{} | {}", sh.note, note_in)
+        };
+        self.conn
+            .execute(
+                "UPDATE shifts SET status='CLOSED', closed_at=?1, cash_sales=?2, transfer_sales=?3, total_sales=?4, discount_total=?5, bill_count=?6, void_count=?7, expected_cash=?8, actual_cash=?9, cash_diff=?10, note=?11, updated_at=?12 WHERE id=?13",
+                params![
+                    closed_at, cash, transfer, total, disc, bills, voids, expected_cash,
+                    actual_cash, cash_diff, final_note, updated_at, sh.id
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        self.enqueue("shifts", &sh.id)?;
+        self.conn
+            .query_row(
+                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at
+                 FROM shifts WHERE id = ?1",
+                [&sh.id],
+                Self::row_to_shift,
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn list_shifts(&self, limit: i64) -> Result<Vec<Shift>, String> {
+        let sid = self.shop_id();
+        let lim = limit.clamp(1, 200);
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at
+                 FROM shifts WHERE shop_id = ?1 ORDER BY opened_at DESC LIMIT ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows: Vec<Shift> = stmt
+            .query_map(params![sid, lim], Self::row_to_shift)
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect();
+        let mut out = Vec::with_capacity(rows.len());
+        for sh in rows {
+            out.push(self.hydrate_open_shift(sh)?);
+        }
+        Ok(out)
+    }
+
     // ---------- backup / restore ----------
     pub fn backup(&self, dest: &Path) -> Result<(), String> {
         let mut dst = Connection::open(dest).map_err(|e| format!("สร้างไฟล์สำรองไม่ได้: {e}"))?;
@@ -1191,9 +1501,26 @@ impl Db {
             shop_id: self.get_local("shop_id", ""),
             shop_code: self.get_local("shop_code", ""),
             shop_label: self.get_local("shop_label", ""),
+            logged_in_user: self.get_local("logged_in_user", ""),
             last_sync: self.get_local("last_sync", ""),
             last_error: self.get_local("last_error", ""),
         }
+    }
+
+    pub fn reset_for_branch_switch(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "DELETE FROM products;
+                 DELETE FROM sales;
+                 DELETE FROM sale_items;
+                 DELETE FROM movements;
+                 DELETE FROM shifts;
+                 DELETE FROM shop_settings;
+                 DELETE FROM outbox;
+                 DELETE FROM settings WHERE key LIKE 'cursor_%' OR key LIKE 'license_%' OR key IN ('shop_id','shop_code','shop_label','logged_in_user','token','last_sync','last_error');",
+            )
+            .map_err(|e| format!("ล้างข้อมูลสาขาเดิมไม่สำเร็จ: {e}"))?;
+        Ok(())
     }
 
     pub fn attach_shop(&self, shop: &ShopInfo) -> Result<(), String> {
@@ -1201,7 +1528,7 @@ impl Db {
         self.set_local("shop_code", &shop.code)?;
         self.set_local("shop_label", &shop.name)?;
 
-        for t in ["sales", "sale_items", "movements"] {
+        for t in ["sales", "sale_items", "movements", "shifts"] {
             let mut stmt = self
                 .conn
                 .prepare(&format!("SELECT id FROM {t} WHERE shop_id = ''"))
@@ -1347,7 +1674,7 @@ impl Db {
                 "sales" => self
                     .conn
                     .query_row(
-                        "SELECT id,shop_id,receipt_no,total,discount,note,paid,change,payment,status,void_reason,voided_at,staff,created_at,updated_at FROM sales WHERE id=?1",
+                        "SELECT id,shop_id,receipt_no,total,discount,note,paid,change,payment,status,void_reason,voided_at,staff,shift_id,created_at,updated_at FROM sales WHERE id=?1",
                         [&row_id],
                         |r| {
                             let sid = r.get::<_, String>(1)?;
@@ -1368,8 +1695,45 @@ impl Db {
                                 "void_reason": r.get::<_, String>(10)?,
                                 "voided_at": r.get::<_, Option<String>>(11)?,
                                 "staff": r.get::<_, String>(12)?,
-                                "created_at": r.get::<_, String>(13)?,
-                                "updated_at": r.get::<_, String>(14)?,
+                                "shift_id": r.get::<_, String>(13)?,
+                                "created_at": r.get::<_, String>(14)?,
+                                "updated_at": r.get::<_, String>(15)?,
+                            }))
+                        },
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?
+                    .filter(|v| !v.is_null()),
+                "shifts" => self
+                    .conn
+                    .query_row(
+                        "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at FROM shifts WHERE id=?1",
+                        [&row_id],
+                        |r| {
+                            let sid = r.get::<_, String>(1)?;
+                            if sid.is_empty() {
+                                return Ok(Value::Null);
+                            }
+                            Ok(json!({
+                                "id": r.get::<_, String>(0)?,
+                                "shop_id": sid,
+                                "device_no": r.get::<_, i64>(2)?,
+                                "staff": r.get::<_, String>(3)?,
+                                "status": r.get::<_, String>(4)?,
+                                "opened_at": r.get::<_, String>(5)?,
+                                "closed_at": r.get::<_, Option<String>>(6)?,
+                                "opening_cash": r.get::<_, f64>(7)?,
+                                "cash_sales": r.get::<_, f64>(8)?,
+                                "transfer_sales": r.get::<_, f64>(9)?,
+                                "total_sales": r.get::<_, f64>(10)?,
+                                "discount_total": r.get::<_, f64>(11)?,
+                                "bill_count": r.get::<_, i64>(12)?,
+                                "void_count": r.get::<_, i64>(13)?,
+                                "expected_cash": r.get::<_, f64>(14)?,
+                                "actual_cash": r.get::<_, Option<f64>>(15)?,
+                                "cash_diff": r.get::<_, Option<f64>>(16)?,
+                                "note": r.get::<_, String>(17)?,
+                                "updated_at": r.get::<_, String>(18)?,
                             }))
                         },
                     )
@@ -1507,9 +1871,9 @@ impl Db {
                 any = true;
                 self.conn
                     .execute(
-                        "INSERT INTO sales (id,shop_id,receipt_no,total,discount,note,paid,change,payment,status,void_reason,voided_at,staff,created_at,updated_at)
-                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
-                         ON CONFLICT(id) DO UPDATE SET shop_id=excluded.shop_id,receipt_no=excluded.receipt_no,total=excluded.total,discount=excluded.discount,note=excluded.note,paid=excluded.paid,change=excluded.change,payment=excluded.payment,status=excluded.status,void_reason=excluded.void_reason,voided_at=excluded.voided_at,staff=excluded.staff,created_at=excluded.created_at,updated_at=excluded.updated_at
+                        "INSERT INTO sales (id,shop_id,receipt_no,total,discount,note,paid,change,payment,status,void_reason,voided_at,staff,shift_id,created_at,updated_at)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+                         ON CONFLICT(id) DO UPDATE SET shop_id=excluded.shop_id,receipt_no=excluded.receipt_no,total=excluded.total,discount=excluded.discount,note=excluded.note,paid=excluded.paid,change=excluded.change,payment=excluded.payment,status=excluded.status,void_reason=excluded.void_reason,voided_at=excluded.voided_at,staff=excluded.staff,shift_id=excluded.shift_id,created_at=excluded.created_at,updated_at=excluded.updated_at
                          WHERE excluded.updated_at > sales.updated_at",
                         params![
                             r["id"].as_str().unwrap_or(""),
@@ -1525,7 +1889,42 @@ impl Db {
                             r["void_reason"].as_str().unwrap_or(""),
                             r["voided_at"].as_str(),
                             r["staff"].as_str().unwrap_or(""),
+                            r["shift_id"].as_str().unwrap_or(""),
                             r["created_at"].as_str().unwrap_or(""),
+                            r["updated_at"].as_str().unwrap_or(""),
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        if let Some(arr) = changes.get("shifts").and_then(|v| v.as_array()) {
+            for r in arr {
+                any = true;
+                self.conn
+                    .execute(
+                        "INSERT INTO shifts (id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
+                         ON CONFLICT(id) DO UPDATE SET shop_id=excluded.shop_id,device_no=excluded.device_no,staff=excluded.staff,status=excluded.status,opened_at=excluded.opened_at,closed_at=excluded.closed_at,opening_cash=excluded.opening_cash,cash_sales=excluded.cash_sales,transfer_sales=excluded.transfer_sales,total_sales=excluded.total_sales,discount_total=excluded.discount_total,bill_count=excluded.bill_count,void_count=excluded.void_count,expected_cash=excluded.expected_cash,actual_cash=excluded.actual_cash,cash_diff=excluded.cash_diff,note=excluded.note,updated_at=excluded.updated_at
+                         WHERE excluded.updated_at > shifts.updated_at",
+                        params![
+                            r["id"].as_str().unwrap_or(""),
+                            r["shop_id"].as_str().unwrap_or(""),
+                            r["device_no"].as_i64().unwrap_or(1),
+                            r["staff"].as_str().unwrap_or(""),
+                            r["status"].as_str().unwrap_or("OPEN"),
+                            r["opened_at"].as_str().unwrap_or(""),
+                            r["closed_at"].as_str(),
+                            r["opening_cash"].as_f64().unwrap_or(0.0),
+                            r["cash_sales"].as_f64().unwrap_or(0.0),
+                            r["transfer_sales"].as_f64().unwrap_or(0.0),
+                            r["total_sales"].as_f64().unwrap_or(0.0),
+                            r["discount_total"].as_f64().unwrap_or(0.0),
+                            r["bill_count"].as_i64().unwrap_or(0),
+                            r["void_count"].as_i64().unwrap_or(0),
+                            r["expected_cash"].as_f64().unwrap_or(0.0),
+                            r["actual_cash"].as_f64(),
+                            r["cash_diff"].as_f64(),
+                            r["note"].as_str().unwrap_or(""),
                             r["updated_at"].as_str().unwrap_or(""),
                         ],
                     )

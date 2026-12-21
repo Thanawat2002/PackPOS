@@ -27,6 +27,7 @@ pub struct SyncStatus {
     pub pending: i64,
     pub last_sync: String,
     pub error: String,
+    pub username: String,
     pub shop: Option<ShopInfo>,
     pub license: LicenseStatus,
     pub changed: bool,
@@ -113,6 +114,7 @@ pub fn build_status(db: &Db, state: &str, error: &str, changed: bool) -> SyncSta
         pending: db.pending_count(),
         last_sync: cfg.last_sync,
         error: error.to_string(),
+        username: cfg.logged_in_user,
         shop: if cfg.shop_id.is_empty() {
             None
         } else {
@@ -145,6 +147,17 @@ pub async fn list_shops(creds: LoginCreds) -> Result<Vec<ShopInfo>, String> {
     Ok(shops)
 }
 
+fn device_info() -> (String, String) {
+    let name = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| std::env::consts::OS.to_string());
+    let platform = format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH);
+    (name, platform)
+}
+
 pub async fn connect(
     db: &Arc<Mutex<Db>>,
     app: &AppHandle,
@@ -157,24 +170,30 @@ pub async fn connect(
         return Err("เลือกสาขา".to_string());
     }
 
-    let device_id = {
+    let (device_id, prev_shop_id, prev_shop_code) = {
         let guard = db.lock().map_err(|_| "DB lock error")?;
         let cur = guard.get_sync_config();
-        if !cur.shop_code.is_empty() && cur.shop_code != input.shop_code {
-            return Err(format!(
-                "เครื่องนี้ผูกกับสาขา {} ({}) อยู่แล้ว เปลี่ยนสาขาไม่ได้",
-                cur.shop_label, cur.shop_code
-            ));
+        let switching = !cur.shop_code.is_empty() && cur.shop_code != input.shop_code;
+        if switching {
+            let pending = guard.pending_count();
+            if pending > 0 {
+                return Err(format!(
+                    "ยังมีข้อมูลของสาขา {} ({}) รอซิงค์อยู่ {} รายการ กรุณาเชื่อมต่อสาขาเดิมเพื่อซิงค์ให้เสร็จก่อนเปลี่ยนสาขา",
+                    cur.shop_label, cur.shop_code, pending
+                ));
+            }
         }
-        if cur.device_id.is_empty() {
+        let id = if cur.device_id.is_empty() {
             let id = Uuid::new_v4().to_string();
             guard.set_local("device_id", &id)?;
             id
         } else {
             cur.device_id
-        }
+        };
+        (id, cur.shop_id, cur.shop_code)
     };
 
+    let (device_name, platform) = device_info();
     let srv = server_url();
     let res = api_call(
         &srv,
@@ -185,6 +204,8 @@ pub async fn connect(
             "password": input.password,
             "shop_code": input.shop_code,
             "device_id": device_id,
+            "device_name": device_name,
+            "platform": platform,
         })),
     )
     .await
@@ -199,9 +220,22 @@ pub async fn connect(
 
     {
         let guard = db.lock().map_err(|_| "DB lock error")?;
+        let switching = (!prev_shop_id.is_empty() && prev_shop_id != shop.id)
+            || (!prev_shop_code.is_empty() && prev_shop_code != shop.code);
+        if switching {
+            let backup_path = std::path::PathBuf::from(format!("{}.before-switch", guard.path.display()));
+            let _ = guard.backup(&backup_path);
+            guard.reset_for_branch_switch()?;
+        }
         guard.set_local("server_url", &srv)?;
         guard.set_local("token", token)?;
         guard.set_local("device_no", &device_no.to_string())?;
+        let logged_user = res["username"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| input.username.trim().to_lowercase());
+        guard.set_local("logged_in_user", &logged_user)?;
         guard.set_local("last_error", "")?;
         if let Some(lic) = res.get("license") {
             license::save_license(&guard, lic);
@@ -232,6 +266,9 @@ pub async fn refresh_license(db: &Arc<Mutex<Db>>, app: &AppHandle) -> Result<Lic
         .map_err(|(_, msg)| msg)?;
     let (st, sync_st) = {
         let guard = db.lock().map_err(|_| "DB lock error")?;
+        if let Some(u) = res["username"].as_str().filter(|s| !s.trim().is_empty()) {
+            let _ = guard.set_local("logged_in_user", u.trim());
+        }
         if let Some(lic) = res.get("license") {
             license::save_license(&guard, lic);
         }
@@ -267,6 +304,9 @@ pub async fn redeem_license(
     .map_err(|(_, msg)| msg)?;
     let (st, sync_st) = {
         let guard = db.lock().map_err(|_| "DB lock error")?;
+        if let Some(u) = res["username"].as_str().filter(|s| !s.trim().is_empty()) {
+            let _ = guard.set_local("logged_in_user", u.trim());
+        }
         if let Some(lic) = res.get("license") {
             license::save_license(&guard, lic);
         }
@@ -322,6 +362,9 @@ async fn pull_all(db: &Arc<Mutex<Db>>, cfg: &SyncConfig) -> Result<bool, (bool, 
 
         {
             let guard = db.lock().map_err(|_| (false, "DB lock error".to_string()))?;
+            if let Some(u) = res["username"].as_str().filter(|s| !s.trim().is_empty()) {
+                let _ = guard.set_local("logged_in_user", u.trim());
+            }
             if let Some(lic) = res.get("license") {
                 license::save_license(&guard, lic);
             }
@@ -354,6 +397,7 @@ pub async fn sync_now(db: &Arc<Mutex<Db>>, app: &AppHandle) -> SyncStatus {
                     pending: 0,
                     last_sync: "".into(),
                     error: "DB lock error".into(),
+                    username: "".into(),
                     shop: None,
                     license: LicenseStatus {
                         loaded: false,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Copy } from 'lucide-react';
+import { Copy, Lock, MonitorSmartphone, Trash2, Unlock } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -24,7 +24,7 @@ import {
 } from '@/components/ui/table';
 import { ExpText, LicBadge, RelTimeBadge } from '@/components/StatusBadges';
 import { int, PLAN_TH } from '@/lib/format';
-import type { ApiFn, BranchAccount, LicenseKey, PlanType, Shop } from '@/types';
+import type { AccountDevice, ApiFn, BranchAccount, LicenseKey, PlanType, Shop } from '@/types';
 
 interface ShopsPageProps {
   api: ApiFn;
@@ -74,6 +74,12 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
   const [resetUser, setResetUser] = useState('');
   const [resetPass, setResetPass] = useState('');
   const [resetErr, setResetErr] = useState('');
+
+  // Account devices dialog
+  const [devUser, setDevUser] = useState('');
+  const [devList, setDevList] = useState<AccountDevice[]>([]);
+  const [devLoading, setDevLoading] = useState(false);
+  const [switchBusyUser, setSwitchBusyUser] = useState('');
 
   const loadAccounts = useCallback(async () => {
     const d = await api<{ ok: true; accounts: BranchAccount[] }>('/accounts');
@@ -196,6 +202,62 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
       setEditShopsErr(err instanceof Error ? err.message : 'บันทึกไม่สำเร็จ');
     } finally {
       setEditShopsBusy(false);
+    }
+  }
+
+  async function handleToggleBranchSwitch(a: BranchAccount) {
+    const next = !a.allow_branch_switch;
+    setSwitchBusyUser(a.username);
+    try {
+      await api(`/accounts/${encodeURIComponent(a.username)}/branch-switch`, {
+        method: 'POST',
+        body: JSON.stringify({ allow_branch_switch: next }),
+      });
+      toast.success(
+        next
+          ? `ปลดล็อกให้บัญชี ${a.username} เปลี่ยนสาขาบนเครื่องเดิมได้แล้ว`
+          : `ล็อกบัญชี ${a.username} ไม่ให้เปลี่ยนสาขาบนเครื่องเดิมแล้ว`
+      );
+      await loadAccounts();
+    } catch {
+      // handled by api()
+    } finally {
+      setSwitchBusyUser('');
+    }
+  }
+
+  async function openAccountDevices(username: string) {
+    setDevUser(username);
+    setDevList([]);
+    setDevLoading(true);
+    try {
+      const d = await api<{ ok: true; devices: AccountDevice[] }>(
+        `/accounts/${encodeURIComponent(username)}/devices`
+      );
+      setDevList(d.devices || []);
+    } catch {
+      // handled by api()
+    } finally {
+      setDevLoading(false);
+    }
+  }
+
+  async function handleDeleteDevice(dev: AccountDevice) {
+    const label = dev.device_name || dev.id.slice(0, 8);
+    if (
+      !window.confirm(
+        `ปลดผูกเครื่อง "${label}" (${dev.shop_name} #${dev.device_no}) ออกจากระบบ?\nเครื่องนี้จะต้องเข้าสู่ระบบใหม่`
+      )
+    ) {
+      return;
+    }
+    try {
+      await api(`/devices/${encodeURIComponent(dev.id)}`, { method: 'DELETE' });
+      toast.success(`ปลดผูกเครื่อง ${label} แล้ว`);
+      setDevList((cur) => cur.filter((x) => x.id !== dev.id));
+      await Promise.all([loadAccounts(), reloadShops()]);
+    } catch {
+      // handled by api()
     }
   }
 
@@ -377,6 +439,7 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
                 <TableRow>
                   <TableHead>ชื่อผู้ใช้</TableHead>
                   <TableHead>ร้านที่เข้าถึงได้</TableHead>
+                  <TableHead>สลับสาขาในเครื่อง</TableHead>
                   <TableHead>สร้างเมื่อ</TableHead>
                   <TableHead>สถานะ</TableHead>
                   <TableHead />
@@ -390,6 +453,7 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
                     : a.shop_code
                       ? [{ id: a.shop_code, code: a.shop_code, name: a.shop_name }]
                       : [];
+                  const devCount = a.device_count ?? 0;
                   return (
                     <TableRow key={a.username}>
                       <TableCell>
@@ -404,6 +468,33 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
                           ))}
                         </div>
                       </TableCell>
+                      <TableCell>
+                        <Button
+                          type="button"
+                          variant={a.allow_branch_switch ? 'outline' : 'secondary'}
+                          size="sm"
+                          disabled={switchBusyUser === a.username}
+                          onClick={() => handleToggleBranchSwitch(a)}
+                          className={
+                            a.allow_branch_switch
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                              : 'text-slate-700'
+                          }
+                          title="คลิกเพื่อสลับการล็อก/ปลดล็อกการเปลี่ยนสาขาบนเครื่องเดิม"
+                        >
+                          {a.allow_branch_switch ? (
+                            <>
+                              <Unlock className="h-3.5 w-3.5" />
+                              เปลี่ยนสาขาได้
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="h-3.5 w-3.5" />
+                              ล็อกสาขา
+                            </>
+                          )}
+                        </Button>
+                      </TableCell>
                       <TableCell>{(a.created_at || '').slice(0, 10)}</TableCell>
                       <TableCell>
                         {locked ? (
@@ -412,7 +503,15 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
                           <Badge variant="ok">ใช้งานได้</Badge>
                         )}
                       </TableCell>
-                      <TableCell className="space-x-1.5 text-right">
+                      <TableCell className="space-x-1.5 whitespace-nowrap text-right">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => openAccountDevices(a.username)}
+                        >
+                          <MonitorSmartphone className="h-3.5 w-3.5" />
+                          เครื่อง ({int(devCount)})
+                        </Button>
                         <Button variant="outline" size="sm" onClick={() => openEditShops(a)}>
                           จัดการร้าน
                         </Button>
@@ -834,6 +933,109 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
               </Button>
             </div>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(devUser)} onOpenChange={(open) => !open && setDevUser('')}>
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <MonitorSmartphone className="h-5 w-5 text-emerald-700" />
+              เครื่องที่ล็อกอินบัญชี {devUser}
+            </DialogTitle>
+            <DialogDescription>
+              แสดงเครื่อง POS ที่เชื่อมต่อด้วยบัญชีนี้และบัญชีพนักงานภายใต้บัญชีนี้ทั้งหมด
+            </DialogDescription>
+          </DialogHeader>
+          {devLoading ? (
+            <div className="py-8 text-center text-sm text-muted-foreground">กำลังโหลดข้อมูลเครื่อง...</div>
+          ) : devList.length ? (
+            <div className="max-h-[60vh] overflow-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>ชื่อเครื่อง / ระบบ</TableHead>
+                    <TableHead>สาขาที่เชื่อมอยู่</TableHead>
+                    <TableHead>บัญชีที่ล็อกอิน</TableHead>
+                    <TableHead>เวอร์ชัน</TableHead>
+                    <TableHead>ใช้งานล่าสุด</TableHead>
+                    <TableHead />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {devList.map((d) => (
+                    <TableRow key={d.id}>
+                      <TableCell>
+                        <div className="font-medium">{d.device_name || 'ไม่ระบุชื่อเครื่อง'}</div>
+                        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                          <span>{d.platform || '-'}</span>
+                          <span>·</span>
+                          <code className="font-mono text-[11px]">{d.id.slice(0, 8)}</code>
+                          <button
+                            type="button"
+                            className="cursor-pointer text-slate-400 hover:text-slate-700"
+                            title={`คัดลอก Device ID: ${d.id}`}
+                            onClick={() =>
+                              navigator.clipboard
+                                ?.writeText(d.id)
+                                .then(() => toast.success('คัดลอก Device ID แล้ว'))
+                            }
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <div className="font-medium">
+                          {d.shop_name} ({d.shop_code})
+                        </div>
+                        <div className="text-xs text-muted-foreground">เครื่องที่ #{d.device_no}</div>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-medium">{d.created_by || '-'}</span>
+                          {d.account_type === 'staff' && <Badge variant="off">พนักงาน</Badge>}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          เชื่อมเมื่อ {(d.created_at || '').slice(0, 10)}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        {d.app_version ? (
+                          <code className="font-mono text-xs">v{d.app_version}</code>
+                        ) : (
+                          <span className="text-muted-foreground">-</span>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <RelTimeBadge iso={d.last_seen || d.created_at} />
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          onClick={() => handleDeleteDevice(d)}
+                          title="ปลดผูกเครื่องนี้ออกจากระบบ"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          ปลดผูก
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          ) : (
+            <div className="py-8 text-center text-sm text-muted-foreground">
+              ยังไม่มีเครื่องที่ล็อกอินด้วยบัญชีนี้
+            </div>
+          )}
+          <div className="flex justify-end">
+            <Button type="button" variant="outline" onClick={() => setDevUser('')}>
+              ปิด
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
 

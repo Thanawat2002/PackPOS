@@ -58,12 +58,39 @@ CREATE TABLE IF NOT EXISTS sales (
   void_reason TEXT NOT NULL DEFAULT '',
   voided_at TEXT,
   staff TEXT NOT NULL DEFAULT '',
+  shift_id TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   seq INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sales_seq ON sales(shop_id, seq);
 CREATE INDEX IF NOT EXISTS idx_sales_created ON sales(shop_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_sales_shift ON sales(shift_id);
+
+CREATE TABLE IF NOT EXISTS shifts (
+  id TEXT PRIMARY KEY,
+  shop_id TEXT NOT NULL,
+  device_no INTEGER NOT NULL DEFAULT 1,
+  staff TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'OPEN',
+  opened_at TEXT NOT NULL,
+  closed_at TEXT,
+  opening_cash REAL NOT NULL DEFAULT 0,
+  cash_sales REAL NOT NULL DEFAULT 0,
+  transfer_sales REAL NOT NULL DEFAULT 0,
+  total_sales REAL NOT NULL DEFAULT 0,
+  discount_total REAL NOT NULL DEFAULT 0,
+  bill_count INTEGER NOT NULL DEFAULT 0,
+  void_count INTEGER NOT NULL DEFAULT 0,
+  expected_cash REAL NOT NULL DEFAULT 0,
+  actual_cash REAL,
+  cash_diff REAL,
+  note TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  seq INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_shifts_seq ON shifts(shop_id, seq);
+CREATE INDEX IF NOT EXISTS idx_shifts_opened ON shifts(shop_id, opened_at);
 
 CREATE TABLE IF NOT EXISTS sale_items (
   id TEXT PRIMARY KEY,
@@ -104,6 +131,7 @@ CREATE TABLE IF NOT EXISTS admin_users (
   pass_hash TEXT NOT NULL,          -- pbkdf2$<iter>$<salt hex>$<hash hex>
   shop_id TEXT,                     -- ว่าง = แอดมินระบบ, มีค่า = บัญชีลูกค้า/พนักงาน (ใช้ร่วมกับ user_shops)
   parent_username TEXT NOT NULL DEFAULT '', -- ว่าง = แอดมินหรือเจ้าของร้าน, มีค่า = พนักงานที่สร้างโดยเจ้าของร้านนั้น
+  allow_branch_switch INTEGER NOT NULL DEFAULT 0, -- 0 = ล็อกเครื่องผูกสาขาเดียว, 1 = อนุญาตให้สลับสาขาบนเครื่องเดิมได้
   failed_count INTEGER NOT NULL DEFAULT 0,
   locked_until TEXT,
   created_at TEXT NOT NULL,
@@ -135,9 +163,14 @@ CREATE TABLE IF NOT EXISTS devices (
   device_no INTEGER NOT NULL,
   token_hash TEXT UNIQUE,           -- sha256 ของกุญแจเครื่อง (NULL = เลขที่จองไว้)
   created_by TEXT NOT NULL DEFAULT '',
+  device_name TEXT NOT NULL DEFAULT '',
+  platform TEXT NOT NULL DEFAULT '',
+  app_version TEXT NOT NULL DEFAULT '',
+  last_seen TEXT,
   created_at TEXT NOT NULL,
   UNIQUE (shop_id, device_no)
 );
+CREATE INDEX IF NOT EXISTS idx_devices_created_by ON devices(created_by);
 
 -- รหัสต่ออายุ (License Keys) สำหรับให้สาขากรอกในแอพ
 CREATE TABLE IF NOT EXISTS license_keys (

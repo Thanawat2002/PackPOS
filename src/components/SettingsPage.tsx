@@ -22,6 +22,7 @@ import type { LicenseStatus, SettingsMap, VatMode } from '@/types';
 interface SettingsPageProps {
   settings: SettingsMap;
   staffList: string[];
+  username: string;
   license: LicenseStatus | null;
   onRefresh: () => void;
   onLogout: () => void;
@@ -32,6 +33,7 @@ interface SettingsPageProps {
 export function SettingsPage({
   settings,
   staffList,
+  username,
   license,
   onRefresh,
   onLogout,
@@ -433,6 +435,11 @@ export function SettingsPage({
       <Card>
         <CardHeader>
           <CardTitle>สำรองข้อมูล / อัปเดต / ออกจากสาขา</CardTitle>
+          {username && (
+            <CardDescription>
+              บัญชีที่เข้าสู่ระบบปัจจุบัน: <b className="text-foreground">{username}</b>
+            </CardDescription>
+          )}
         </CardHeader>
         <CardContent className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={handleBackup}>

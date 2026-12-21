@@ -1,4 +1,5 @@
 import {
+  ArrowLeftRight,
   Boxes,
   Cloud,
   CloudOff,
@@ -9,11 +10,12 @@ import {
   Settings,
   ShoppingCart,
   Tag,
+  User,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import type { DesktopPage, SyncStatus } from '@/types';
+import type { DesktopPage, Shift, SyncStatus } from '@/types';
 
 const NAV_ITEMS: { id: DesktopPage; label: string; shortLabel: string; icon: typeof ShoppingCart }[] = [
   { id: 'pos', label: 'ขายสินค้า', shortLabel: 'ขาย', icon: ShoppingCart },
@@ -27,6 +29,8 @@ interface SidebarProps {
   page: DesktopPage;
   onNavigate: (page: DesktopPage) => void;
   syncStatus: SyncStatus | null;
+  activeShift: Shift | null;
+  onOpenShiftModal: () => void;
   onSyncNow: () => void;
   version: string;
   updateAvailable: string | null;
@@ -37,6 +41,8 @@ export function Sidebar({
   page,
   onNavigate,
   syncStatus,
+  activeShift,
+  onOpenShiftModal,
   onSyncNow,
   version,
   updateAvailable,
@@ -59,16 +65,34 @@ export function Sidebar({
                 {syncStatus?.shop?.name || 'PackPOS'}
               </div>
               <div className="truncate text-[11px] text-slate-400">
-                {syncStatus?.shop ? `PackPOS · ${syncStatus.shop.code}` : `v${version}`}
+                {syncStatus?.shop
+                  ? `${syncStatus.shop.code}${syncStatus.username ? ` · ${syncStatus.username}` : ''}`
+                  : `v${version}`}
               </div>
             </div>
           </div>
 
-          <button
-            onClick={onSyncNow}
-            disabled={syncing}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors active:scale-95 disabled:opacity-50"
-          >
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              onClick={onOpenShiftModal}
+              className={cn(
+                'inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors active:scale-95',
+                activeShift
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-amber-500/20 text-amber-300'
+              )}
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" />
+              <span className="max-w-[72px] truncate">
+                {activeShift ? activeShift.staff : 'เปิดกะ'}
+              </span>
+            </button>
+
+            <button
+              onClick={onSyncNow}
+              disabled={syncing}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors active:scale-95 disabled:opacity-50"
+            >
             {offline ? (
               <CloudOff className="h-3.5 w-3.5 text-amber-400" />
             ) : (
@@ -83,8 +107,9 @@ export function Sidebar({
                     ? `รอ ${syncStatus.pending}`
                     : 'ซิงค์แล้ว'}
             </span>
-            <RefreshCw className={cn('h-3 w-3 text-slate-400', syncing && 'animate-spin')} />
-          </button>
+              <RefreshCw className={cn('h-3 w-3 text-slate-400', syncing && 'animate-spin')} />
+            </button>
+          </div>
         </div>
       </header>
 
@@ -128,6 +153,41 @@ export function Sidebar({
         </nav>
 
         <div className="space-y-2 border-t border-slate-800 p-2 text-xs lg:p-3">
+          <button
+            onClick={onOpenShiftModal}
+            title={
+              activeShift
+                ? `กะปัจจุบัน: ${activeShift.staff} (คลิกเพื่อปิด/เปลี่ยนกะ)`
+                : 'คลิกเพื่อเปิดกะพนักงาน'
+            }
+            className={cn(
+              'flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-2 py-2 font-medium transition-colors lg:justify-between lg:px-2.5',
+              activeShift
+                ? 'bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600/30'
+                : 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+            )}
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              <ArrowLeftRight className="h-4 w-4 shrink-0" />
+              <span className="hidden truncate lg:inline">
+                {activeShift ? `กะ: ${activeShift.staff}` : 'ยังไม่เปิดกะ'}
+              </span>
+            </div>
+            <span className="hidden shrink-0 text-[10px] opacity-80 lg:inline">
+              {activeShift ? 'เปลี่ยนกะ' : 'เปิดกะ'}
+            </span>
+          </button>
+
+          {syncStatus?.username && (
+            <div
+              title={`เข้าสู่ระบบ: ${syncStatus.username}`}
+              className="flex items-center justify-center gap-2 rounded-xl bg-slate-800/50 px-2 py-1.5 text-slate-300 lg:justify-start lg:px-2.5"
+            >
+              <User className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <span className="hidden truncate font-medium lg:inline">{syncStatus.username}</span>
+            </div>
+          )}
+
           {updateAvailable && (
             <Button
               size="sm"

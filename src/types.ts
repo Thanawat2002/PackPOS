@@ -107,6 +107,28 @@ export interface ShopInfo {
   name: string;
 }
 
+export interface Shift {
+  id: string;
+  shop_id: string;
+  device_no: number;
+  staff: string;
+  status: 'OPEN' | 'CLOSED';
+  opened_at: string;
+  closed_at: string | null;
+  opening_cash: number;
+  cash_sales: number;
+  transfer_sales: number;
+  total_sales: number;
+  discount_total: number;
+  bill_count: number;
+  void_count: number;
+  expected_cash: number;
+  actual_cash: number | null;
+  cash_diff: number | null;
+  note: string;
+  updated_at: string;
+}
+
 export interface LicenseStatus {
   loaded: boolean;
   state: 'active' | 'expiring' | 'grace' | 'expired' | 'suspended' | 'clock_tampered';
@@ -123,6 +145,7 @@ export interface SyncStatus {
   pending: number;
   last_sync: string;
   error: string;
+  username: string;
   shop: ShopInfo | null;
   license: LicenseStatus;
   changed: boolean;
@@ -132,6 +155,7 @@ export interface SyncConfigView {
   device_no: string;
   shop_code: string;
   shop_label: string;
+  username: string;
   connected: boolean;
 }
 

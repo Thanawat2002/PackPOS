@@ -1,4 +1,4 @@
-import type { DailyReportData, Movement, Sale, SettingsMap } from '@/types';
+import type { DailyReportData, Movement, Sale, SettingsMap, Shift } from '@/types';
 
 const TITLE: Record<string, string> = {
   IN: 'ใบรับเข้า',
@@ -214,6 +214,47 @@ export function buildDailySummary(
     { ...settings, footer: '' },
     'สรุปยอดขาย',
     [row('ช่วงวันที่', period), row('พิมพ์เมื่อ', fmtDate(printed_at))],
+    body
+  );
+}
+
+export function buildShiftReport(shift: Shift, settings: SettingsMap) {
+  const diff = shift.cash_diff ?? 0;
+  const diffLabel =
+    shift.cash_diff == null
+      ? '-'
+      : diff === 0
+        ? 'ตรงยอด (0.00)'
+        : `${diff > 0 ? '+' : ''}${money(diff)} (${diff > 0 ? 'เกิน' : 'ขาด'})`;
+  const body = `
+    <table>
+      ${row('จำนวนบิล', `${shift.bill_count || 0} บิล`)}
+      ${Number(shift.void_count) > 0 ? row('บิลยกเลิก', `${shift.void_count} บิล`) : ''}
+      ${row('ยอดขายเงินสด', money(shift.cash_sales || 0))}
+      ${row('ยอดขายโอนเงิน', money(shift.transfer_sales || 0))}
+      ${Number(shift.discount_total) > 0 ? row('ส่วนลดรวม', `-${money(shift.discount_total)}`) : ''}
+      ${row('ยอดขายรวม', money(shift.total_sales || 0), 'total')}
+    </table>
+    <hr>
+    <div class="b small">สรุปเงินสดในลิ้นชัก</div>
+    <table>
+      ${row('เงินทอนตั้งต้น', money(shift.opening_cash || 0))}
+      ${row('ยอดขายเงินสด', money(shift.cash_sales || 0))}
+      ${row('เงินสดที่ควรมี', money(shift.expected_cash || 0), 'b')}
+      ${shift.actual_cash != null ? row('เงินสดนับได้จริง', money(shift.actual_cash), 'b') : ''}
+      ${shift.cash_diff != null ? row('ส่วนต่างเงินสด', diffLabel, 'b') : ''}
+    </table>
+    ${shift.note ? `<div class="note small">หมายเหตุ: ${esc(shift.note)}</div>` : ''}
+    <hr>`;
+  return page(
+    { ...settings, footer: '' },
+    'ใบสรุปปิดกะ',
+    [
+      row('พนักงาน', shift.staff || '-'),
+      row('เครื่องที่', `#${shift.device_no || 1}`),
+      row('เปิดกะ', fmtDate(shift.opened_at)),
+      shift.closed_at ? row('ปิดกะ', fmtDate(shift.closed_at)) : '',
+    ].filter(Boolean),
     body
   );
 }
