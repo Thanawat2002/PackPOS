@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 
-use crate::db::{Db, ShopInfo, SyncConfig, SYNC_TABLE_NAMES};
+use crate::db::{Db, OpenShiftInput, ShopInfo, SyncConfig, SYNC_TABLE_NAMES};
 use crate::license::{self, LicenseStatus};
 
 const DEFAULT_SERVER_URL: &str = "https://packpos-sync.fippo.workers.dev";
@@ -218,6 +218,13 @@ pub async fn connect(
     let shop: ShopInfo =
         serde_json::from_value(res["shop"].clone()).map_err(|e| e.to_string())?;
 
+    let logged_user = res["username"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| input.username.trim().to_lowercase());
+    let account_role = res["account_role"].as_str().unwrap_or("").to_string();
+
     {
         let guard = db.lock().map_err(|_| "DB lock error")?;
         let switching = (!prev_shop_id.is_empty() && prev_shop_id != shop.id)
@@ -230,12 +237,8 @@ pub async fn connect(
         guard.set_local("server_url", &srv)?;
         guard.set_local("token", token)?;
         guard.set_local("device_no", &device_no.to_string())?;
-        let logged_user = res["username"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| input.username.trim().to_lowercase());
         guard.set_local("logged_in_user", &logged_user)?;
+        guard.set_local("account_role", &account_role)?;
         guard.set_local("last_error", "")?;
         if let Some(lic) = res.get("license") {
             license::save_license(&guard, lic);
@@ -244,6 +247,33 @@ pub async fn connect(
     }
 
     let _ = sync_now(db, app).await;
+
+    // หากเป็นบัญชีพนักงาน (staff) และเครื่องนี้ยังไม่มีกะเปิดอยู่ ให้เริ่มเปิดกะอัตโนมัติทันทีตั้งแต่เข้าสู่ระบบ
+    if account_role == "staff" && !logged_user.is_empty() {
+        let auto_opened = {
+            if let Ok(guard) = db.lock() {
+                if license::assert_writable(&guard).is_ok()
+                    && guard.get_active_shift().ok().flatten().is_none()
+                {
+                    guard
+                        .open_shift(OpenShiftInput {
+                            staff: logged_user.clone(),
+                            opening_cash: Some(0.0),
+                            note: Some("เปิดกะอัตโนมัติเมื่อเข้าสู่ระบบ".to_string()),
+                        })
+                        .is_ok()
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if auto_opened {
+            let _ = sync_now(db, app).await;
+        }
+    }
+
     Ok(ConnectResult {
         id: shop.id,
         code: shop.code,

@@ -294,6 +294,22 @@ fn open_shift(
 }
 
 #[tauri::command]
+fn update_shift_opening_cash(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    shift_id: String,
+    opening_cash: f64,
+) -> Result<Shift, String> {
+    let sh = {
+        let guard = state.db.lock().map_err(|_| "DB lock error")?;
+        license::assert_writable(&guard)?;
+        guard.update_shift_opening_cash(&shift_id, opening_cash)?
+    };
+    spawn_kick_sync(&state, app);
+    Ok(sh)
+}
+
+#[tauri::command]
 fn close_shift(
     state: State<'_, AppState>,
     app: AppHandle,
@@ -522,6 +538,7 @@ pub fn run() {
             save_staff,
             get_active_shift,
             open_shift,
+            update_shift_opening_cash,
             close_shift,
             list_shifts,
             sync_config,

@@ -1408,6 +1408,47 @@ impl Db {
             .ok_or_else(|| "เปิดกะไม่สำเร็จ".to_string())
     }
 
+    pub fn update_shift_opening_cash(&self, shift_id: &str, opening_cash: f64) -> Result<Shift, String> {
+        let cash = r2(opening_cash);
+        if !cash.is_finite() || cash < 0.0 {
+            return Err("เงินทอนตั้งต้นต้องไม่ติดลบ".to_string());
+        }
+        let sh = self
+            .conn
+            .query_row(
+                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at
+                 FROM shifts WHERE id = ?1",
+                [shift_id],
+                Self::row_to_shift,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "ไม่พบข้อมูลกะนี้".to_string())?;
+        if sh.status != "OPEN" {
+            return Err("แก้ไขเงินทอนตั้งต้นได้เฉพาะกะที่ยังเปิดอยู่เท่านั้น".to_string());
+        }
+        let (cash_sales, _, _, _, _, _) = self.compute_shift_totals(&sh.id)?;
+        let expected_cash = r2(cash + cash_sales);
+        let updated_at = now_iso();
+        self.conn
+            .execute(
+                "UPDATE shifts SET opening_cash=?1, expected_cash=?2, updated_at=?3 WHERE id=?4",
+                params![cash, expected_cash, updated_at, sh.id],
+            )
+            .map_err(|e| e.to_string())?;
+        self.enqueue("shifts", &sh.id)?;
+        let updated = self
+            .conn
+            .query_row(
+                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at
+                 FROM shifts WHERE id = ?1",
+                [&sh.id],
+                Self::row_to_shift,
+            )
+            .map_err(|e| e.to_string())?;
+        self.hydrate_open_shift(updated)
+    }
+
     pub fn close_shift(&self, input: CloseShiftInput) -> Result<Shift, String> {
         let actual_cash = r2(input.actual_cash);
         if !actual_cash.is_finite() || actual_cash < 0.0 {

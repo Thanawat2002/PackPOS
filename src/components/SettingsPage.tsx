@@ -17,12 +17,13 @@ import { Select } from '@/components/ui/select';
 import { api } from '@/lib/api';
 import { PLAN_TH } from '@/lib/format';
 import { buildReceipt } from '@/lib/slip';
-import type { LicenseStatus, SettingsMap, VatMode } from '@/types';
+import type { LicenseStatus, SettingsMap, Shift, VatMode } from '@/types';
 
 interface SettingsPageProps {
   settings: SettingsMap;
   staffList: string[];
   username: string;
+  activeShift: Shift | null;
   license: LicenseStatus | null;
   onRefresh: () => void;
   onLogout: () => void;
@@ -34,6 +35,7 @@ export function SettingsPage({
   settings,
   staffList,
   username,
+  activeShift,
   license,
   onRefresh,
   onLogout,
@@ -188,7 +190,10 @@ export function SettingsPage({
   }
 
   async function handleLogout() {
-    if (!window.confirm('ออกจากระบบสาขานี้เพื่อสลับสาขา? (ระบบจะสำรองฐานข้อมูลเดิมไว้ให้ก่อน)')) {
+    const msg = activeShift
+      ? `ยังมีกะของ "${activeShift.staff}" เปิดอยู่ (ยังไม่ปิดกะ/นับเงินสด)\nต้องการออกจากระบบโดยไม่ปิดกะหรือไม่?`
+      : 'ออกจากระบบสาขานี้เพื่อสลับสาขา? (ระบบจะสำรองฐานข้อมูลเดิมไว้ให้ก่อน)';
+    if (!window.confirm(msg)) {
       return;
     }
     try {

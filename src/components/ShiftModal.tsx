@@ -52,6 +52,7 @@ export function ShiftModal({
   // Close shift form
   const [actualCash, setActualCash] = useState('');
   const [closeNote, setCloseNote] = useState('');
+  const [editOpeningCash, setEditOpeningCash] = useState('');
 
   useEffect(() => {
     if (!open) return;
@@ -61,8 +62,28 @@ export function ShiftModal({
     setOpenNote('');
     setActualCash('');
     setCloseNote('');
+    setEditOpeningCash(activeShift ? String(activeShift.opening_cash) : '0');
     api.listShifts(30).then(setHistory).catch(() => {});
-  }, [open, staffList, loggedInUser]);
+  }, [open, staffList, loggedInUser, activeShift]);
+
+  async function handleSaveOpeningCash() {
+    if (!activeShift) return;
+    const cash = Number(editOpeningCash || 0);
+    if (!Number.isFinite(cash) || cash < 0) {
+      toast.error('เงินทอนตั้งต้นต้องไม่ติดลบ');
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.updateShiftOpeningCash(activeShift.id, r2(cash));
+      toast.success('อัปเดตเงินทอนตั้งต้นแล้ว');
+      onChanged();
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleOpenShift(e: FormEvent) {
     e.preventDefault();
@@ -226,6 +247,33 @@ export function ShiftModal({
               </div>
 
               <div className="grid gap-3">
+                <div className="flex flex-wrap items-end gap-2 rounded-lg border border-border bg-secondary/40 p-2.5">
+                  <label className="grid flex-1 gap-1 text-xs font-medium text-slate-700">
+                    เงินทอนตั้งต้นในลิ้นชัก (แก้ไขได้ระหว่างกะ)
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={editOpeningCash}
+                      onChange={(e) => setEditOpeningCash(e.target.value)}
+                      disabled={readOnly || busy}
+                    />
+                  </label>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={
+                      readOnly ||
+                      busy ||
+                      Number(editOpeningCash || 0) === activeShift.opening_cash
+                    }
+                    onClick={handleSaveOpeningCash}
+                  >
+                    บันทึกเงินตั้งต้น
+                  </Button>
+                </div>
+
                 <label className="grid gap-1 text-xs font-medium text-slate-700">
                   ยอดเงินสดที่นับได้จริงในลิ้นชัก (บาท)
                   <Input

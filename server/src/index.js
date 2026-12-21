@@ -421,11 +421,13 @@ async function deviceLogin(req, env) {
       }
     }
   }
+  const accountRole = !user.shop_id ? 'admin' : user.parent_username ? 'staff' : 'owner';
   return json({
     ok: true,
     token,
     device_no: deviceNo,
     username,
+    account_role: accountRole,
     allow_branch_switch: allowSwitch,
     shop: { id: shop.id, code: shop.code, name: shop.name },
     license: licensePayload(shop),

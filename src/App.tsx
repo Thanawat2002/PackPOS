@@ -188,6 +188,7 @@ export default function App() {
             settings={settings}
             staffList={staffList}
             username={syncStatus?.username || ''}
+            activeShift={activeShift}
             license={syncStatus?.license || null}
             onRefresh={loadData}
             onLogout={() => setConnected(false)}
