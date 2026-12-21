@@ -38,6 +38,25 @@ const json = (data, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8' } });
 const fail = (status, error) => json({ ok: false, error }, status);
 
+function cmpSemver(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
+}
+
+function checkMinVersion(req, env) {
+  const min = String(env.MIN_APP_VERSION || '').trim();
+  if (!min) return null;
+  const cur = (req.headers.get('x-app-version') || '').trim();
+  if (!cur || cmpSemver(cur, min) < 0) {
+    return fail(426, `กรุณาอัปเดตโปรแกรม PackPOS เป็นเวอร์ชัน ${min} ขึ้นไป`);
+  }
+  return null;
+}
+
 async function sha256(text) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -585,8 +604,12 @@ async function route(req, env) {
         if (env.ASSETS) return env.ASSETS.fetch(req);
         return fail(404, 'not found');
       }
-      if (path === '/api/health') return json({ ok: true });
-      if (path === '/api/device/login' && req.method === 'POST') return deviceLogin(req, env);
+      if (path === '/api/health') return json({ ok: true, min_app_version: env.MIN_APP_VERSION || null });
+      if (path === '/api/device/login' && req.method === 'POST') {
+        const verErr = checkMinVersion(req, env);
+        if (verErr) return verErr;
+        return deviceLogin(req, env);
+      }
 
       if (path.startsWith('/api/admin/')) {
         if (path === '/api/admin/login' && req.method === 'POST') return adminLogin(req, env);
@@ -617,6 +640,9 @@ async function route(req, env) {
         if (si && req.method === 'GET') return adminSaleItems(env, si[1]);
         return fail(404, 'not found');
       }
+
+      const verErr = checkMinVersion(req, env);
+      if (verErr) return verErr;
 
       const shop = await authShop(req, env);
       if (!shop) return fail(401, 'token ไม่ถูกต้อง');

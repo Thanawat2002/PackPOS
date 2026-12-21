@@ -1,27 +1,36 @@
-// HTML สำหรับกระดาษความร้อน 58mm (พิมพ์จริง ~48mm) และ 80mm (พิมพ์จริง ~72mm)
-const TITLE = { IN: 'ใบรับเข้า', OUT: 'ใบเบิกใช้ในร้าน', ADJUST: 'ใบปรับยอด' };
+import type { DailyReportData, Movement, Sale, SettingsMap } from '@/types';
 
-const esc = (s) =>
-  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const TITLE: Record<string, string> = {
+  IN: 'ใบรับเข้า',
+  OUT: 'ใบเบิกใช้ในร้าน',
+  ADJUST: 'ใบปรับยอด',
+};
 
-const money = (n) => Number(n).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const esc = (s: unknown) =>
+  String(s ?? '').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c)
+  );
 
-function fmtDate(s) {
-  // s = 'YYYY-MM-DD HH:MM:SS'
+const money = (n: number) =>
+  Number(n || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+function fmtDate(s?: string | null) {
   const [d, t] = String(s || '').split(' ');
   const [y, m, day] = (d || '').split('-');
-  return `${day}/${m}/${y} ${(t || '').slice(0, 5)}`;
+  return `${day || ''}/${m || ''}/${y || ''} ${(t || '').slice(0, 5)}`.trim();
 }
 
-function fmtDay(d) {
+function fmtDay(d?: string | null) {
   if (!d) return '';
   const [y, m, day] = String(d).slice(0, 10).split('-');
   return `${day}/${m}/${y}`;
 }
 
-const row = (label, value, cls = '') => `<tr class="${cls}"><td>${esc(label)}</td><td class="r">${esc(value)}</td></tr>`;
+const row = (label: string, value: string, cls = '') =>
+  `<tr class="${cls}"><td>${esc(label)}</td><td class="r">${esc(value)}</td></tr>`;
 
-function buildStyle(is80) {
+function buildStyle(is80: boolean) {
   const paperMm = is80 ? 80 : 58;
   const bodyMm = is80 ? 72 : 48;
   const fontSize = is80 ? '11pt' : '10pt';
@@ -30,7 +39,7 @@ function buildStyle(is80) {
     * { box-sizing: border-box; }
     html, body { margin: 0; padding: 0; }
     body { width: ${bodyMm}mm; margin: 0 auto; padding: 1.5mm 0 6mm;
-      font-family: Tahoma, "Leelawadee UI", "Leelawadee", sans-serif;
+      font-family: 'IBM Plex Sans Thai', Tahoma, "Leelawadee UI", sans-serif;
       font-size: ${fontSize}; line-height: 1.38; color: #000;
       font-variant-numeric: tabular-nums; }
     .c { text-align: center; }
@@ -39,7 +48,6 @@ function buildStyle(is80) {
     .title { font-size: ${is80 ? '12pt' : '11pt'}; font-weight: bold; margin: 1.5mm 0 1mm; }
     .small { font-size: 8.5pt; }
     hr { border: 0; border-top: 1px dashed #000; margin: 1.6mm 0; }
-    hr.solid { border-top: 1.5px solid #000; }
     table { width: 100%; border-collapse: collapse; }
     td, th { padding: 0.3mm 0; vertical-align: top; }
     th { font-size: 8.5pt; font-weight: bold; text-align: left; border-bottom: 1px solid #000; padding-bottom: 0.8mm; }
@@ -57,10 +65,14 @@ function buildStyle(is80) {
   `;
 }
 
-function page(settings, title, metaRows, body) {
+function page(settings: SettingsMap, title: string, metaRows: (string | false | null | undefined)[], body: string) {
   const is80 = settings.paper_width === '80';
-  const hasLogo = typeof settings.logo === 'string' && /^data:image\/(png|jpeg|webp);base64,/.test(settings.logo);
-  const metaHtml = metaRows?.length ? `<table class="meta">${metaRows.filter(Boolean).join('')}</table>` : '';
+  const hasLogo =
+    typeof settings.logo === 'string' &&
+    /^data:image\/(png|jpeg|webp);base64,/.test(settings.logo);
+  const metaHtml = metaRows.filter(Boolean).length
+    ? `<table class="meta">${metaRows.filter(Boolean).join('')}</table>`
+    : '';
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${buildStyle(is80)}</style></head><body>
     ${hasLogo ? `<img class="logo" src="${settings.logo}" alt="">` : ''}
     <div class="c shop">${esc(settings.shop_name)}</div>
@@ -75,9 +87,9 @@ function page(settings, title, metaRows, body) {
   </body></html>`;
 }
 
-/** ใบเสร็จขายให้ลูกค้า */
-function buildReceipt(sale, settings, { reprint = false } = {}) {
-  const items = sale.items
+export function buildReceipt(sale: Sale, settings: SettingsMap, reprint = false) {
+  const saleItems = sale.items || [];
+  const items = saleItems
     .map((it) => {
       const unit = it.unit ? ` ${it.unit}` : '';
       return `
@@ -85,15 +97,15 @@ function buildReceipt(sale, settings, { reprint = false } = {}) {
       <tr><td class="item-qty">${it.qty}${esc(unit)} × ${money(it.price)}</td><td class="r">${money(it.subtotal)}</td></tr>`;
     })
     .join('');
-  const count = sale.items.reduce((s, it) => s + it.qty, 0);
+  const count = saleItems.reduce((s, it) => s + it.qty, 0);
   const discount = Number(sale.discount) || 0;
-  const subtotalSum = Math.round(sale.items.reduce((s, it) => s + Number(it.subtotal || 0), 0) * 100) / 100;
+  const subtotalSum = Math.round(saleItems.reduce((s, it) => s + Number(it.subtotal || 0), 0) * 100) / 100;
   const afterDiscount = Math.round((subtotalSum - discount) * 100) / 100;
   const addedVat = Math.round((Number(sale.total) - afterDiscount) * 100) / 100;
   const isExcludedVat = addedVat > 0.005;
   const isIncludedVat = !isExcludedVat && settings.vat_mode === 'INCLUDED';
   const hasVat = isExcludedVat || isIncludedVat;
-  const incVat = isIncludedVat ? Math.round((Number(sale.total) * 7 / 107) * 100) / 100 : 0;
+  const incVat = isIncludedVat ? Math.round(((Number(sale.total) * 7) / 107) * 100) / 100 : 0;
   const preVat = isIncludedVat ? Math.round((Number(sale.total) - incVat) * 100) / 100 : 0;
   const pay =
     sale.payment === 'CASH'
@@ -105,19 +117,22 @@ function buildReceipt(sale, settings, { reprint = false } = {}) {
       (discount > 0 ? row('ส่วนลด', `-${money(discount)}`) : '') +
       row('ภาษีมูลค่าเพิ่ม 7%', money(addedVat))
     : isIncludedVat
-      ? (discount > 0 ? row('ยอดสินค้า', money(subtotalSum)) + row('ส่วนลด', `-${money(discount)}`) : '') +
-        row('มูลค่าก่อน VAT', money(preVat), 'small') +
-        row('VAT 7% (รวมในราคา)', money(incVat), 'small')
-      : discount > 0
-        ? row('ยอดสินค้า', money(subtotalSum)) + row('ส่วนลด', `-${money(discount)}`)
-        : '';
+    ? (discount > 0 ? row('ยอดสินค้า', money(subtotalSum)) + row('ส่วนลด', `-${money(discount)}`) : '') +
+      row('มูลค่าก่อน VAT', money(preVat), 'small') +
+      row('VAT 7% (รวมในราคา)', money(incVat), 'small')
+    : discount > 0
+    ? row('ยอดสินค้า', money(subtotalSum)) + row('ส่วนลด', `-${money(discount)}`)
+    : '';
 
-  const hasQr = typeof settings.qr_image === 'string' && /^data:image\/(png|jpeg|webp);base64,/.test(settings.qr_image);
+  const hasQr =
+    typeof settings.qr_image === 'string' &&
+    /^data:image\/(png|jpeg|webp);base64,/.test(settings.qr_image);
   const qrHtml = hasQr
     ? `<div class="qr-wrap"><img class="qr" src="${settings.qr_image}" alt="">${settings.qr_label ? `<div class="small">${esc(settings.qr_label)}</div>` : ''}</div>`
     : '';
+
   const body = `
-    ${sale.status === 'VOID' ? `<div class="void">ยกเลิกแล้ว</div>` : ''}
+    ${sale.status === 'VOID' ? '<div class="void">ยกเลิกแล้ว</div>' : ''}
     <table>
       <thead><tr><th>รายการ</th><th class="r">จำนวนเงิน</th></tr></thead>
       <tbody>${items}</tbody>
@@ -140,20 +155,21 @@ function buildReceipt(sale, settings, { reprint = false } = {}) {
     [
       row('เลขที่', `#${sale.receipt_no}`),
       row('วันที่', fmtDate(sale.created_at)),
-      sale.staff && row('พนักงาน', sale.staff),
+      sale.staff ? row('พนักงาน', sale.staff) : null,
     ],
     body
   );
 }
 
-/** ใบรับเข้า / เบิกใช้ในร้าน / ปรับยอด */
-function buildSlip(m, settings, { reprint = false } = {}) {
+export function buildSlip(m: Movement, settings: SettingsMap, reprint = false) {
   const sign = m.qty > 0 ? '+' : '';
   const product = [m.name, m.size && `เบอร์ ${m.size}`].filter(Boolean).join(' ');
   const rows = [
     row(m.type === 'ADJUST' ? 'ปรับ' : 'จำนวน', `${sign}${m.qty} ${m.unit}`),
     row('คงเหลือ', `${m.balance_after} ${m.unit}`, 'b'),
-    m.person && row(m.type === 'IN' ? 'ผู้รับ' : m.type === 'OUT' ? 'ผู้เบิก' : 'ผู้นับ', m.person),
+    m.person
+      ? row(m.type === 'IN' ? 'ผู้รับ' : m.type === 'OUT' ? 'ผู้เบิก' : 'ผู้นับ', m.person)
+      : '',
   ]
     .filter(Boolean)
     .join('');
@@ -164,14 +180,16 @@ function buildSlip(m, settings, { reprint = false } = {}) {
     <hr>`;
   return page(
     { ...settings, footer: '' },
-    `${TITLE[m.type]}${reprint ? ' (สำเนา)' : ''}`,
+    `${TITLE[m.type] || m.type}${reprint ? ' (สำเนา)' : ''}`,
     [row('เลขที่', `#${m.doc_no}`), row('วันที่', fmtDate(m.created_at))],
     body
   );
 }
 
-/** ใบสรุปยอดขายประจำวัน (ปิดกะ / ปิดร้าน) */
-function buildDailySummary(report, settings) {
+export function buildDailySummary(
+  report: DailyReportData & { from?: string; to?: string },
+  settings: SettingsMap
+) {
   const { from, to, summary, items, printed_at } = report;
   const period = from === to ? fmtDay(from) : `${fmtDay(from)} - ${fmtDay(to)}`;
   const itemRows = (items || [])
@@ -199,5 +217,3 @@ function buildDailySummary(report, settings) {
     body
   );
 }
-
-module.exports = { buildReceipt, buildSlip, buildDailySummary };

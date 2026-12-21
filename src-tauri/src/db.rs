@@ -1,0 +1,1567 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chrono::{Local, Utc};
+use rusqlite::{backup::Backup, params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use uuid::Uuid;
+
+const SCHEMA_VERSION: i64 = 4;
+
+const SCHEMA_V4: &str = r#"
+  CREATE TABLE IF NOT EXISTS products (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    size TEXT NOT NULL DEFAULT '',
+    unit TEXT NOT NULL DEFAULT 'ใบ',
+    price REAL NOT NULL DEFAULT 0,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    min_qty INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    stock_qty INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS sales (
+    id TEXT PRIMARY KEY,
+    shop_id TEXT NOT NULL DEFAULT '',
+    receipt_no TEXT NOT NULL,
+    total REAL NOT NULL,
+    discount REAL NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    paid REAL NOT NULL,
+    change REAL NOT NULL,
+    payment TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'PAID',
+    void_reason TEXT NOT NULL DEFAULT '',
+    voided_at TEXT,
+    staff TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS sale_items (
+    id TEXT PRIMARY KEY,
+    shop_id TEXT NOT NULL DEFAULT '',
+    sale_id TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    size TEXT NOT NULL DEFAULT '',
+    unit TEXT NOT NULL,
+    price REAL NOT NULL,
+    qty INTEGER NOT NULL,
+    subtotal REAL NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS movements (
+    id TEXT PRIMARY KEY,
+    shop_id TEXT NOT NULL DEFAULT '',
+    doc_no TEXT NOT NULL,
+    type TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    qty INTEGER NOT NULL,
+    balance_after INTEGER NOT NULL,
+    person TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    sale_id TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS shop_settings (
+    shop_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (shop_id, key)
+  );
+  CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS outbox (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    tbl TEXT NOT NULL,
+    row_id TEXT NOT NULL,
+    UNIQUE (tbl, row_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_mov_shop_created ON movements(shop_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_mov_product ON movements(product_id);
+  CREATE INDEX IF NOT EXISTS idx_sales_shop_created ON sales(shop_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_items_sale ON sale_items(sale_id);
+"#;
+
+const SHOP_DEFAULTS: &[(&str, &str)] = &[
+    ("shop_name", "PackPOS"),
+    ("address", ""),
+    ("phone", ""),
+    ("tax_id", ""),
+    ("vat_mode", "NONE"),
+    ("footer", "ขอบคุณค่ะ"),
+    ("logo", ""),
+    ("qr_image", ""),
+    ("qr_label", ""),
+];
+
+const LOCAL_DEFAULTS: &[(&str, &str)] = &[("printer", ""), ("paper_width", "58")];
+
+pub const SYNC_TABLE_NAMES: &[&str] = &[
+    "products",
+    "shop_settings",
+    "sales",
+    "sale_items",
+    "movements",
+];
+
+fn r2(n: f64) -> f64 {
+    (n * 100.0).round() / 100.0
+}
+
+fn now_iso() -> String {
+    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn now_local() -> String {
+    Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+fn new_uuid() -> String {
+    Uuid::new_v4().to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Product {
+    pub id: String,
+    pub name: String,
+    pub size: String,
+    pub unit: String,
+    pub price: f64,
+    pub sort_order: i64,
+    pub min_qty: i64,
+    pub active: i64,
+    pub stock_qty: i64,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SaveProductInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub size: Option<String>,
+    pub unit: Option<String>,
+    pub price: Option<f64>,
+    pub min_qty: Option<i64>,
+    pub sort_order: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Movement {
+    pub id: String,
+    pub shop_id: String,
+    pub doc_no: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub product_id: String,
+    pub qty: i64,
+    pub balance_after: i64,
+    pub person: String,
+    pub note: String,
+    pub sale_id: Option<String>,
+    pub created_at: String,
+    pub name: String,
+    pub size: String,
+    pub unit: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AddMovementInput {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub product_id: String,
+    pub qty: i64,
+    pub person: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MovementFilter {
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub product_id: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaleItem {
+    pub id: String,
+    pub shop_id: String,
+    pub sale_id: String,
+    pub product_id: String,
+    pub name: String,
+    pub size: String,
+    pub unit: String,
+    pub price: f64,
+    pub qty: i64,
+    pub subtotal: f64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Sale {
+    pub id: String,
+    pub shop_id: String,
+    pub receipt_no: String,
+    pub total: f64,
+    pub discount: f64,
+    pub note: String,
+    pub paid: f64,
+    pub change: f64,
+    pub payment: String,
+    pub status: String,
+    pub void_reason: String,
+    pub voided_at: Option<String>,
+    pub staff: String,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<SaleItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub items_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateSaleItemInput {
+    pub product_id: String,
+    pub qty: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateSaleInput {
+    pub items: Vec<CreateSaleItemInput>,
+    pub payment: Option<String>,
+    pub paid: Option<f64>,
+    pub discount: Option<f64>,
+    pub note: Option<String>,
+    pub staff: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SalesFilter {
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub status: Option<String>,
+    pub q: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SalesSummary {
+    pub bills: i64,
+    pub total: f64,
+    pub discount: f64,
+    pub cash: f64,
+    pub transfer: f64,
+    pub voided: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SalesItemSummaryRow {
+    pub name: String,
+    pub size: String,
+    pub unit: String,
+    pub qty: i64,
+    pub subtotal: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncConfig {
+    pub server_url: String,
+    pub token: String,
+    pub device_no: String,
+    pub device_id: String,
+    pub shop_id: String,
+    pub shop_code: String,
+    pub shop_label: String,
+    pub last_sync: String,
+    pub last_error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShopInfo {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+}
+
+pub struct PendingBatch {
+    pub changes: Map<String, Value>,
+    pub max_seq: i64,
+    pub count: usize,
+}
+
+pub struct Db {
+    pub path: PathBuf,
+    conn: Connection,
+}
+
+impl Db {
+    pub fn open(path: PathBuf) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("สร้างโฟลเดอร์ฐานข้อมูลไม่ได้: {e}"))?;
+        }
+        let conn = Connection::open(&path).map_err(|e| format!("เปิดฐานข้อมูลไม่ได้: {e}"))?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|e| format!("ตั้งค่า WAL ไม่สำเร็จ: {e}"))?;
+        let mut me = Self { path, conn };
+        me.migrate()?;
+        Ok(me)
+    }
+
+    pub fn reopen(&mut self) -> Result<(), String> {
+        let conn = Connection::open(&self.path).map_err(|e| format!("เปิดฐานข้อมูลไม่ได้: {e}"))?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|e| format!("ตั้งค่า WAL ไม่สำเร็จ: {e}"))?;
+        self.conn = conn;
+        self.migrate()?;
+        Ok(())
+    }
+
+    fn migrate(&mut self) -> Result<(), String> {
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap_or(0);
+        if version >= SCHEMA_VERSION {
+            return Ok(());
+        }
+        if version < 3 {
+            self.conn
+                .execute_batch(SCHEMA_V4)
+                .map_err(|e| format!("สร้างตารางไม่สำเร็จ: {e}"))?;
+        } else if version == 3 {
+            let mut stmt = self
+                .conn
+                .prepare("PRAGMA table_info(sales)")
+                .map_err(|e| e.to_string())?;
+            let cols: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(1))
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .collect();
+            if !cols.iter().any(|c| c == "discount") {
+                self.conn
+                    .execute("ALTER TABLE sales ADD COLUMN discount REAL NOT NULL DEFAULT 0", [])
+                    .map_err(|e| e.to_string())?;
+            }
+            if !cols.iter().any(|c| c == "note") {
+                self.conn
+                    .execute("ALTER TABLE sales ADD COLUMN note TEXT NOT NULL DEFAULT ''", [])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        self.conn
+            .pragma_update(None, "user_version", SCHEMA_VERSION)
+            .map_err(|e| e.to_string())?;
+        self.recompute_stock()?;
+        Ok(())
+    }
+
+    pub fn get_local(&self, key: &str, fallback: &str) -> String {
+        self.conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| fallback.to_string())
+    }
+
+    pub fn set_local(&self, key: &str, value: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![key, value],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn shop_id(&self) -> String {
+        self.get_local("shop_id", "")
+    }
+
+    fn enqueue(&self, tbl: &str, row_id: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO outbox (tbl, row_id) VALUES (?1, ?2)",
+                params![tbl, row_id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn recompute_stock(&self) -> Result<(), String> {
+        let sid = self.shop_id();
+        self.conn
+            .execute(
+                "UPDATE products SET stock_qty = COALESCE((SELECT SUM(qty) FROM movements WHERE movements.product_id = products.id AND movements.shop_id = ?1), 0)",
+                [sid],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn next_no(&self, table: &str, kind: &str) -> Result<String, String> {
+        let col = if table == "sales" { "receipt_no" } else { "doc_no" };
+        let code = self.get_local("shop_code", "");
+        let dev = self.get_local("device_no", "1");
+        let prefix = if code.is_empty() {
+            kind.to_string()
+        } else {
+            format!("{code}{dev}-{kind}")
+        };
+        let like = format!("{prefix}-%");
+        let start_idx = (prefix.len() + 2) as i64;
+        let sql = format!(
+            "SELECT MAX(CAST(substr({col}, ?1) AS INTEGER)) FROM {table} WHERE {col} LIKE ?2 AND shop_id = ?3"
+        );
+        let max_n: Option<i64> = self
+            .conn
+            .query_row(&sql, params![start_idx, like, self.shop_id()], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?
+            .flatten();
+        Ok(format!("{prefix}-{:06}", max_n.unwrap_or(0) + 1))
+    }
+
+    // ---------- products ----------
+    pub fn list_products(&self, include_inactive: bool) -> Result<Vec<Product>, String> {
+        let sql = if include_inactive {
+            "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,updated_at FROM products ORDER BY name, size"
+        } else {
+            "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,updated_at FROM products WHERE active = 1 ORDER BY name, size"
+        };
+        let mut stmt = self.conn.prepare(sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(Product {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    size: r.get(2)?,
+                    unit: r.get(3)?,
+                    price: r.get(4)?,
+                    sort_order: r.get(5)?,
+                    min_qty: r.get(6)?,
+                    active: r.get(7)?,
+                    stock_qty: r.get(8)?,
+                    updated_at: r.get(9)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn save_product(&self, p: SaveProductInput) -> Result<String, String> {
+        let name = p.name.trim().to_string();
+        if name.is_empty() {
+            return Err("กรุณาใส่ชื่อสินค้า".to_string());
+        }
+        let price = r2(p.price.unwrap_or(0.0));
+        if !price.is_finite() || price < 0.0 {
+            return Err("ราคาไม่ถูกต้อง".to_string());
+        }
+        let id = p.id.filter(|s| !s.is_empty()).unwrap_or_else(new_uuid);
+        let size = p.size.unwrap_or_default().trim().to_string();
+        let unit_raw = p.unit.unwrap_or_else(|| "ใบ".to_string());
+        let unit = if unit_raw.trim().is_empty() {
+            "ใบ".to_string()
+        } else {
+            unit_raw.trim().to_string()
+        };
+        let min_qty = p.min_qty.unwrap_or(0).max(0);
+        let sort_order = p.sort_order.unwrap_or(0);
+        let updated_at = now_iso();
+
+        self.conn
+            .execute(
+                "INSERT INTO products (id,name,size,unit,price,min_qty,sort_order,updated_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+                 ON CONFLICT(id) DO UPDATE SET name=?2, size=?3, unit=?4, price=?5, min_qty=?6, sort_order=?7, updated_at=?8",
+                params![id, name, size, unit, price, min_qty, sort_order, updated_at],
+            )
+            .map_err(|e| e.to_string())?;
+        self.enqueue("products", &id)?;
+        Ok(id)
+    }
+
+    pub fn set_product_active(&self, id: &str, active: bool) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE products SET active = ?1, updated_at = ?2 WHERE id = ?3",
+                params![if active { 1 } else { 0 }, now_iso(), id],
+            )
+            .map_err(|e| e.to_string())?;
+        self.enqueue("products", id)?;
+        Ok(())
+    }
+
+    // ---------- movements ----------
+    fn insert_movement(
+        &self,
+        doc_no: &str,
+        kind: &str,
+        product_id: &str,
+        qty: i64,
+        balance_after: i64,
+        person: &str,
+        note: &str,
+        sale_id: Option<&str>,
+        created_at: &str,
+    ) -> Result<String, String> {
+        let id = new_uuid();
+        let sid = self.shop_id();
+        self.conn
+            .execute(
+                "INSERT INTO movements (id,shop_id,doc_no,type,product_id,qty,balance_after,person,note,sale_id,created_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                params![id, sid, doc_no, kind, product_id, qty, balance_after, person, note, sale_id, created_at],
+            )
+            .map_err(|e| e.to_string())?;
+        self.enqueue("movements", &id)?;
+        Ok(id)
+    }
+
+    pub fn get_movement(&self, id: &str) -> Result<Option<Movement>, String> {
+        let sql = "SELECT m.id,m.shop_id,m.doc_no,m.type,m.product_id,m.qty,m.balance_after,m.person,m.note,m.sale_id,m.created_at,
+                   COALESCE(p.name,'(ไม่พบสินค้า)'), COALESCE(p.size,''), COALESCE(p.unit,'')
+                   FROM movements m LEFT JOIN products p ON p.id = m.product_id WHERE m.id = ?1";
+        self.conn
+            .query_row(sql, [id], |r| {
+                Ok(Movement {
+                    id: r.get(0)?,
+                    shop_id: r.get(1)?,
+                    doc_no: r.get(2)?,
+                    kind: r.get(3)?,
+                    product_id: r.get(4)?,
+                    qty: r.get(5)?,
+                    balance_after: r.get(6)?,
+                    person: r.get(7)?,
+                    note: r.get(8)?,
+                    sale_id: r.get(9)?,
+                    created_at: r.get(10)?,
+                    name: r.get(11)?,
+                    size: r.get(12)?,
+                    unit: r.get(13)?,
+                })
+            })
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn add_movement(&self, m: AddMovementInput) -> Result<Movement, String> {
+        let prefix = match m.kind.as_str() {
+            "IN" => "IN",
+            "OUT" => "OUT",
+            "ADJUST" => "ADJ",
+            _ => return Err("ประเภทรายการไม่ถูกต้อง".to_string()),
+        };
+        let (stock_qty, unit): (i64, String) = self
+            .conn
+            .query_row(
+                "SELECT stock_qty, unit FROM products WHERE id = ?1",
+                [&m.product_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "ไม่พบสินค้า".to_string())?;
+
+        if m.qty < 0 || (m.kind != "ADJUST" && m.qty == 0) {
+            return Err("จำนวนไม่ถูกต้อง".to_string());
+        }
+
+        let delta = match m.kind.as_str() {
+            "IN" => m.qty,
+            "OUT" => {
+                if m.qty > stock_qty {
+                    return Err(format!("สต๊อกไม่พอ (คงเหลือ {stock_qty} {unit})"));
+                }
+                -m.qty
+            }
+            _ => {
+                let d = m.qty - stock_qty;
+                if d == 0 {
+                    return Err("ยอดเท่าเดิม ไม่ต้องปรับ".to_string());
+                }
+                d
+            }
+        };
+
+        let balance = stock_qty + delta;
+        self.conn
+            .execute(
+                "UPDATE products SET stock_qty = ?1 WHERE id = ?2",
+                params![balance, m.product_id],
+            )
+            .map_err(|e| e.to_string())?;
+        let doc_no = self.next_no("movements", prefix)?;
+        let id = self.insert_movement(
+            &doc_no,
+            &m.kind,
+            &m.product_id,
+            delta,
+            balance,
+            m.person.as_deref().unwrap_or("").trim(),
+            m.note.as_deref().unwrap_or("").trim(),
+            None,
+            &now_local(),
+        )?;
+        self.get_movement(&id)?
+            .ok_or_else(|| "ไม่สามารถอ่านรายการที่บันทึกได้".to_string())
+    }
+
+    pub fn list_movements(&self, f: MovementFilter) -> Result<Vec<Movement>, String> {
+        let mut conds = vec!["m.shop_id = ?1".to_string()];
+        let mut binds: Vec<String> = vec![self.shop_id()];
+        if let Some(from) = f.from.filter(|s| !s.is_empty()) {
+            binds.push(from);
+            conds.push(format!("date(m.created_at) >= date(?{})", binds.len()));
+        }
+        if let Some(to) = f.to.filter(|s| !s.is_empty()) {
+            binds.push(to);
+            conds.push(format!("date(m.created_at) <= date(?{})", binds.len()));
+        }
+        if let Some(pid) = f.product_id.filter(|s| !s.is_empty()) {
+            binds.push(pid);
+            conds.push(format!("m.product_id = ?{}", binds.len()));
+        }
+        if let Some(kind) = f.kind.filter(|s| !s.is_empty()) {
+            binds.push(kind);
+            conds.push(format!("m.type = ?{}", binds.len()));
+        }
+        let sql = format!(
+            "SELECT m.id,m.shop_id,m.doc_no,m.type,m.product_id,m.qty,m.balance_after,m.person,m.note,m.sale_id,m.created_at,
+             COALESCE(p.name,'(ไม่พบสินค้า)'), COALESCE(p.size,''), COALESCE(p.unit,'')
+             FROM movements m LEFT JOIN products p ON p.id = m.product_id
+             WHERE {} ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1000",
+            conds.join(" AND ")
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let params_refs: Vec<&dyn rusqlite::ToSql> =
+            binds.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let rows = stmt
+            .query_map(params_refs.as_slice(), |r| {
+                Ok(Movement {
+                    id: r.get(0)?,
+                    shop_id: r.get(1)?,
+                    doc_no: r.get(2)?,
+                    kind: r.get(3)?,
+                    product_id: r.get(4)?,
+                    qty: r.get(5)?,
+                    balance_after: r.get(6)?,
+                    person: r.get(7)?,
+                    note: r.get(8)?,
+                    sale_id: r.get(9)?,
+                    created_at: r.get(10)?,
+                    name: r.get(11)?,
+                    size: r.get(12)?,
+                    unit: r.get(13)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    // ---------- sales ----------
+    pub fn create_sale(&self, s: CreateSaleInput) -> Result<Sale, String> {
+        if s.items.is_empty() {
+            return Err("ยังไม่มีสินค้าในตะกร้า".to_string());
+        }
+        let mut merged: Vec<(String, i64)> = Vec::new();
+        for it in s.items {
+            if it.qty <= 0 {
+                return Err("จำนวนไม่ถูกต้อง".to_string());
+            }
+            if let Some(pos) = merged.iter().position(|(id, _)| id == &it.product_id) {
+                merged[pos].1 += it.qty;
+            } else {
+                merged.push((it.product_id, it.qty));
+            }
+        }
+
+        let mut lines: Vec<(Product, i64, f64)> = Vec::new();
+        for (pid, qty) in merged {
+            let p: Product = self
+                .conn
+                .query_row(
+                    "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,updated_at FROM products WHERE id = ?1",
+                    [&pid],
+                    |r| {
+                        Ok(Product {
+                            id: r.get(0)?,
+                            name: r.get(1)?,
+                            size: r.get(2)?,
+                            unit: r.get(3)?,
+                            price: r.get(4)?,
+                            sort_order: r.get(5)?,
+                            min_qty: r.get(6)?,
+                            active: r.get(7)?,
+                            stock_qty: r.get(8)?,
+                            updated_at: r.get(9)?,
+                        })
+                    },
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "มีสินค้าที่ไม่พบหรือปิดใช้งานแล้ว".to_string())?;
+            if p.active == 0 {
+                return Err("มีสินค้าที่ไม่พบหรือปิดใช้งานแล้ว".to_string());
+            }
+            if qty > p.stock_qty {
+                let label = if p.size.is_empty() {
+                    p.name.clone()
+                } else {
+                    format!("{} เบอร์ {}", p.name, p.size)
+                };
+                return Err(format!("{label} สต๊อกไม่พอ (คงเหลือ {} {})", p.stock_qty, p.unit));
+            }
+            let subtotal = r2(p.price * qty as f64);
+            lines.push((p, qty, subtotal));
+        }
+
+        let subtotal_sum = r2(lines.iter().map(|(_, _, sub)| *sub).sum());
+        let discount = r2(s.discount.unwrap_or(0.0).max(0.0));
+        if !discount.is_finite() || discount > subtotal_sum {
+            return Err("ส่วนลดมากกว่ายอดสินค้าไม่ได้".to_string());
+        }
+        let after_discount = r2(subtotal_sum - discount);
+        let vat_mode = self
+            .get_shop_setting("vat_mode")
+            .unwrap_or_else(|| "NONE".to_string());
+        let total = if vat_mode == "EXCLUDED" {
+            r2(after_discount * 1.07)
+        } else {
+            after_discount
+        };
+
+        let payment = if s.payment.as_deref() == Some("TRANSFER") {
+            "TRANSFER"
+        } else {
+            "CASH"
+        };
+        let paid = if payment == "CASH" {
+            r2(s.paid.unwrap_or(0.0))
+        } else {
+            total
+        };
+        if payment == "CASH" && (!paid.is_finite() || paid < total) {
+            return Err("รับเงินไม่พอ".to_string());
+        }
+
+        let sale_id = new_uuid();
+        let sid = self.shop_id();
+        let receipt_no = self.next_no("sales", "R")?;
+        let change = r2(paid - total);
+        let note = s.note.unwrap_or_default().trim().to_string();
+        let staff = s.staff.unwrap_or_default().trim().to_string();
+        let created_at = now_local();
+        let updated_at = now_iso();
+
+        self.conn
+            .execute(
+                "INSERT INTO sales (id,shop_id,receipt_no,total,discount,note,paid,change,payment,staff,created_at,updated_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                params![
+                    sale_id, sid, receipt_no, total, discount, note, paid, change, payment, staff,
+                    created_at, updated_at
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        self.enqueue("sales", &sale_id)?;
+
+        for (p, qty, subtotal) in lines {
+            let item_id = new_uuid();
+            self.conn
+                .execute(
+                    "INSERT INTO sale_items (id,shop_id,sale_id,product_id,name,size,unit,price,qty,subtotal,created_at)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                    params![
+                        item_id, sid, sale_id, p.id, p.name, p.size, p.unit, p.price, qty,
+                        subtotal, created_at
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            self.enqueue("sale_items", &item_id)?;
+            let balance = p.stock_qty - qty;
+            self.conn
+                .execute(
+                    "UPDATE products SET stock_qty = ?1 WHERE id = ?2",
+                    params![balance, p.id],
+                )
+                .map_err(|e| e.to_string())?;
+            self.insert_movement(
+                &receipt_no,
+                "SALE",
+                &p.id,
+                -qty,
+                balance,
+                "",
+                "",
+                Some(&sale_id),
+                &created_at,
+            )?;
+        }
+
+        self.get_sale(&sale_id)?
+            .ok_or_else(|| "ไม่พบบิลที่สร้าง".to_string())
+    }
+
+    pub fn void_sale(&self, id: &str, reason: &str) -> Result<Sale, String> {
+        let sale = self
+            .get_sale(id)?
+            .ok_or_else(|| "ไม่พบบิล".to_string())?;
+        if sale.status == "VOID" {
+            return Err("บิลนี้ถูกยกเลิกไปแล้ว".to_string());
+        }
+        let note = reason.trim();
+        self.conn
+            .execute(
+                "UPDATE sales SET status='VOID', void_reason=?1, voided_at=?2, updated_at=?3 WHERE id=?4",
+                params![note, now_local(), now_iso(), id],
+            )
+            .map_err(|e| e.to_string())?;
+        self.enqueue("sales", id)?;
+
+        if let Some(items) = sale.items {
+            for it in items {
+                let cur: i64 = self
+                    .conn
+                    .query_row(
+                        "SELECT stock_qty FROM products WHERE id = ?1",
+                        [&it.product_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?
+                    .unwrap_or(0);
+                let balance = cur + it.qty;
+                self.conn
+                    .execute(
+                        "UPDATE products SET stock_qty = ?1 WHERE id = ?2",
+                        params![balance, it.product_id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                self.insert_movement(
+                    &sale.receipt_no,
+                    "VOID",
+                    &it.product_id,
+                    it.qty,
+                    balance,
+                    "",
+                    note,
+                    Some(id),
+                    &now_local(),
+                )?;
+            }
+        }
+        self.get_sale(id)?
+            .ok_or_else(|| "ไม่พบบิล".to_string())
+    }
+
+    pub fn get_sale(&self, id: &str) -> Result<Option<Sale>, String> {
+        let sale = self
+            .conn
+            .query_row(
+                "SELECT id,shop_id,receipt_no,total,discount,note,paid,change,payment,status,void_reason,voided_at,staff,created_at,updated_at
+                 FROM sales WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok(Sale {
+                        id: r.get(0)?,
+                        shop_id: r.get(1)?,
+                        receipt_no: r.get(2)?,
+                        total: r.get(3)?,
+                        discount: r.get(4)?,
+                        note: r.get(5)?,
+                        paid: r.get(6)?,
+                        change: r.get(7)?,
+                        payment: r.get(8)?,
+                        status: r.get(9)?,
+                        void_reason: r.get(10)?,
+                        voided_at: r.get(11)?,
+                        staff: r.get(12)?,
+                        created_at: r.get(13)?,
+                        updated_at: r.get(14)?,
+                        items: None,
+                        items_text: None,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let mut sale = match sale {
+            Some(s) => s,
+            None => return Ok(None),
+        };
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id,shop_id,sale_id,product_id,name,size,unit,price,qty,subtotal,created_at
+                 FROM sale_items WHERE sale_id = ?1 ORDER BY rowid",
+            )
+            .map_err(|e| e.to_string())?;
+        let items: Vec<SaleItem> = stmt
+            .query_map([id], |r| {
+                Ok(SaleItem {
+                    id: r.get(0)?,
+                    shop_id: r.get(1)?,
+                    sale_id: r.get(2)?,
+                    product_id: r.get(3)?,
+                    name: r.get(4)?,
+                    size: r.get(5)?,
+                    unit: r.get(6)?,
+                    price: r.get(7)?,
+                    qty: r.get(8)?,
+                    subtotal: r.get(9)?,
+                    created_at: r.get(10)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect();
+        sale.items = Some(items);
+        Ok(Some(sale))
+    }
+
+    fn sales_where(&self, f: &SalesFilter) -> (String, Vec<String>) {
+        let mut conds = vec!["shop_id = ?1".to_string()];
+        let mut binds = vec![self.shop_id()];
+        if let Some(from) = f.from.as_deref().filter(|s| !s.is_empty()) {
+            binds.push(from.to_string());
+            conds.push(format!("date(created_at) >= date(?{})", binds.len()));
+        }
+        if let Some(to) = f.to.as_deref().filter(|s| !s.is_empty()) {
+            binds.push(to.to_string());
+            conds.push(format!("date(created_at) <= date(?{})", binds.len()));
+        }
+        if let Some(st) = f.status.as_deref().filter(|s| *s == "PAID" || *s == "VOID") {
+            binds.push(st.to_string());
+            conds.push(format!("status = ?{}", binds.len()));
+        }
+        if let Some(q) = f.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let like = format!("%{q}%");
+            binds.push(like.clone());
+            let i1 = binds.len();
+            binds.push(like.clone());
+            let i2 = binds.len();
+            binds.push(like);
+            let i3 = binds.len();
+            conds.push(format!(
+                "(receipt_no LIKE ?{i1} OR staff LIKE ?{i2} OR note LIKE ?{i3})"
+            ));
+        }
+        (format!("WHERE {}", conds.join(" AND ")), binds)
+    }
+
+    pub fn list_sales(&self, f: &SalesFilter) -> Result<Vec<Sale>, String> {
+        let (w_sql, binds) = self.sales_where(f);
+        let sql = format!(
+            "SELECT s.id,s.shop_id,s.receipt_no,s.total,s.discount,s.note,s.paid,s.change,s.payment,s.status,s.void_reason,s.voided_at,s.staff,s.created_at,s.updated_at,
+             (SELECT group_concat(TRIM(name || ' ' || size) || ' x' || qty, ', ') FROM sale_items WHERE sale_id = s.id) AS items_text
+             FROM sales s {w_sql} ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1000"
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let params_refs: Vec<&dyn rusqlite::ToSql> =
+            binds.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let rows = stmt
+            .query_map(params_refs.as_slice(), |r| {
+                Ok(Sale {
+                    id: r.get(0)?,
+                    shop_id: r.get(1)?,
+                    receipt_no: r.get(2)?,
+                    total: r.get(3)?,
+                    discount: r.get(4)?,
+                    note: r.get(5)?,
+                    paid: r.get(6)?,
+                    change: r.get(7)?,
+                    payment: r.get(8)?,
+                    status: r.get(9)?,
+                    void_reason: r.get(10)?,
+                    voided_at: r.get(11)?,
+                    staff: r.get(12)?,
+                    created_at: r.get(13)?,
+                    updated_at: r.get(14)?,
+                    items: None,
+                    items_text: r.get(15)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn sales_summary(&self, f: &SalesFilter) -> Result<SalesSummary, String> {
+        let (w_sql, binds) = self.sales_where(f);
+        let sql = format!(
+            "SELECT
+              COALESCE(SUM(status='PAID'), 0),
+              COALESCE(SUM(CASE WHEN status='PAID' THEN total END), 0),
+              COALESCE(SUM(CASE WHEN status='PAID' THEN discount END), 0),
+              COALESCE(SUM(CASE WHEN status='PAID' AND payment='CASH' THEN total END), 0),
+              COALESCE(SUM(CASE WHEN status='PAID' AND payment='TRANSFER' THEN total END), 0),
+              COALESCE(SUM(status='VOID'), 0)
+             FROM sales {w_sql}"
+        );
+        let params_refs: Vec<&dyn rusqlite::ToSql> =
+            binds.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        self.conn
+            .query_row(&sql, params_refs.as_slice(), |r| {
+                Ok(SalesSummary {
+                    bills: r.get(0)?,
+                    total: r.get(1)?,
+                    discount: r.get(2)?,
+                    cash: r.get(3)?,
+                    transfer: r.get(4)?,
+                    voided: r.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn sales_item_summary(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+    ) -> Result<Vec<SalesItemSummaryRow>, String> {
+        let mut conds = vec!["s.shop_id = ?1".to_string(), "s.status = 'PAID'".to_string()];
+        let mut binds = vec![self.shop_id()];
+        if let Some(f) = from.filter(|s| !s.is_empty()) {
+            binds.push(f.to_string());
+            conds.push(format!("date(s.created_at) >= date(?{})", binds.len()));
+        }
+        if let Some(t) = to.filter(|s| !s.is_empty()) {
+            binds.push(t.to_string());
+            conds.push(format!("date(s.created_at) <= date(?{})", binds.len()));
+        }
+        let sql = format!(
+            "SELECT i.name, i.size, i.unit, SUM(i.qty) AS qty, SUM(i.subtotal) AS subtotal
+             FROM sale_items i JOIN sales s ON s.id = i.sale_id
+             WHERE {}
+             GROUP BY i.product_id, i.name, i.size, i.unit
+             ORDER BY subtotal DESC, qty DESC",
+            conds.join(" AND ")
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let params_refs: Vec<&dyn rusqlite::ToSql> =
+            binds.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let rows = stmt
+            .query_map(params_refs.as_slice(), |r| {
+                Ok(SalesItemSummaryRow {
+                    name: r.get(0)?,
+                    size: r.get(1)?,
+                    unit: r.get(2)?,
+                    qty: r.get(3)?,
+                    subtotal: r.get(4)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    // ---------- settings & staff ----------
+    pub fn get_shop_setting(&self, key: &str) -> Option<String> {
+        self.conn
+            .query_row(
+                "SELECT value FROM shop_settings WHERE shop_id = ?1 AND key = ?2",
+                params![self.shop_id(), key],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_shop_setting(&self, key: &str, value: &str) -> Result<(), String> {
+        let sid = self.shop_id();
+        self.conn
+            .execute(
+                "INSERT INTO shop_settings (shop_id,key,value,updated_at) VALUES (?1,?2,?3,?4)
+                 ON CONFLICT(shop_id,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                params![sid, key, value, now_iso()],
+            )
+            .map_err(|e| e.to_string())?;
+        self.enqueue("shop_settings", &format!("{sid}|{key}"))?;
+        Ok(())
+    }
+
+    pub fn get_settings(&self) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        let shop_label = self.get_local("shop_label", "");
+        for (k, def) in SHOP_DEFAULTS {
+            let fallback = if *k == "shop_name" && !shop_label.is_empty() {
+                shop_label.clone()
+            } else {
+                (*def).to_string()
+            };
+            out.insert((*k).to_string(), self.get_shop_setting(k).unwrap_or(fallback));
+        }
+        for (k, def) in LOCAL_DEFAULTS {
+            out.insert((*k).to_string(), self.get_local(k, def));
+        }
+        out
+    }
+
+    pub fn save_settings(&self, obj: &HashMap<String, String>) -> Result<(), String> {
+        for (k, _) in SHOP_DEFAULTS {
+            if let Some(val) = obj.get(*k) {
+                if self.get_shop_setting(k).as_deref() != Some(val.as_str()) {
+                    self.set_shop_setting(k, val)?;
+                }
+            }
+        }
+        for (k, _) in LOCAL_DEFAULTS {
+            if let Some(val) = obj.get(*k) {
+                self.set_local(k, val)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn list_staff(&self) -> Vec<String> {
+        let raw = self
+            .get_shop_setting("staff")
+            .unwrap_or_else(|| "[]".to_string());
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn save_staff(&self, names: Vec<String>) -> Result<Vec<String>, String> {
+        let mut clean = Vec::new();
+        for n in names {
+            let t = n.trim().to_string();
+            if !t.is_empty() && !clean.contains(&t) {
+                clean.push(t);
+            }
+        }
+        let json_str = serde_json::to_string(&clean).map_err(|e| e.to_string())?;
+        self.set_shop_setting("staff", &json_str)?;
+        Ok(clean)
+    }
+
+    // ---------- backup / restore ----------
+    pub fn backup(&self, dest: &Path) -> Result<(), String> {
+        let mut dst = Connection::open(dest).map_err(|e| format!("สร้างไฟล์สำรองไม่ได้: {e}"))?;
+        let bk = Backup::new(&self.conn, &mut dst).map_err(|e| e.to_string())?;
+        bk.run_to_completion(100, Duration::from_millis(10), None)
+            .map_err(|e| format!("สำรองข้อมูลไม่สำเร็จ: {e}"))?;
+        Ok(())
+    }
+
+    // ---------- sync ----------
+    pub fn get_sync_config(&self) -> SyncConfig {
+        SyncConfig {
+            server_url: self.get_local("server_url", ""),
+            token: self.get_local("token", ""),
+            device_no: self.get_local("device_no", "1"),
+            device_id: self.get_local("device_id", ""),
+            shop_id: self.get_local("shop_id", ""),
+            shop_code: self.get_local("shop_code", ""),
+            shop_label: self.get_local("shop_label", ""),
+            last_sync: self.get_local("last_sync", ""),
+            last_error: self.get_local("last_error", ""),
+        }
+    }
+
+    pub fn attach_shop(&self, shop: &ShopInfo) -> Result<(), String> {
+        self.set_local("shop_id", &shop.id)?;
+        self.set_local("shop_code", &shop.code)?;
+        self.set_local("shop_label", &shop.name)?;
+
+        for t in ["sales", "sale_items", "movements"] {
+            let mut stmt = self
+                .conn
+                .prepare(&format!("SELECT id FROM {t} WHERE shop_id = ''"))
+                .map_err(|e| e.to_string())?;
+            let ids: Vec<String> = stmt
+                .query_map([], |r| r.get(0))
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .collect();
+            self.conn
+                .execute(
+                    &format!("UPDATE {t} SET shop_id = ?1 WHERE shop_id = ''"),
+                    [&shop.id],
+                )
+                .map_err(|e| e.to_string())?;
+            for id in ids {
+                self.enqueue(t, &id)?;
+            }
+        }
+
+        let mut ss_stmt = self
+            .conn
+            .prepare("SELECT key, value, updated_at FROM shop_settings WHERE shop_id = ''")
+            .map_err(|e| e.to_string())?;
+        let orphan_settings: Vec<(String, String, String)> = ss_stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect();
+        for (key, value, updated_at) in orphan_settings {
+            let exists: bool = self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM shop_settings WHERE shop_id = ?1 AND key = ?2",
+                    params![shop.id, key],
+                    |_| Ok(true),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+                .unwrap_or(false);
+            if !exists {
+                self.conn
+                    .execute(
+                        "INSERT INTO shop_settings (shop_id,key,value,updated_at) VALUES (?1,?2,?3,?4)",
+                        params![shop.id, key, value, updated_at],
+                    )
+                    .map_err(|e| e.to_string())?;
+                self.enqueue("shop_settings", &format!("{}|{key}", shop.id))?;
+            }
+        }
+        self.conn
+            .execute("DELETE FROM shop_settings WHERE shop_id = ''", [])
+            .map_err(|e| e.to_string())?;
+
+        let mut p_stmt = self
+            .conn
+            .prepare("SELECT id FROM products")
+            .map_err(|e| e.to_string())?;
+        let pids: Vec<String> = p_stmt
+            .query_map([], |r| r.get(0))
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect();
+        for id in pids {
+            self.enqueue("products", &id)?;
+        }
+        self.conn
+            .execute("DELETE FROM settings WHERE key LIKE 'cursor_%'", [])
+            .map_err(|e| e.to_string())?;
+        self.recompute_stock()?;
+        Ok(())
+    }
+
+    pub fn pending_count(&self) -> i64 {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get(0))
+            .unwrap_or(0)
+    }
+
+    pub fn take_pending(&self, limit: i64) -> Result<PendingBatch, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT seq, tbl, row_id FROM outbox ORDER BY seq LIMIT ?1")
+            .map_err(|e| e.to_string())?;
+        let rows: Vec<(i64, String, String)> = stmt
+            .query_map([limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect();
+
+        let count = rows.len();
+        let max_seq = rows.last().map(|r| r.0).unwrap_or(0);
+        let mut changes: Map<String, Value> = Map::new();
+
+        for (_, tbl, row_id) in rows {
+            let val_opt: Option<Value> = match tbl.as_str() {
+                "products" => self
+                    .conn
+                    .query_row(
+                        "SELECT id,name,size,unit,price,sort_order,min_qty,active,updated_at FROM products WHERE id=?1",
+                        [&row_id],
+                        |r| {
+                            Ok(json!({
+                                "id": r.get::<_, String>(0)?,
+                                "name": r.get::<_, String>(1)?,
+                                "size": r.get::<_, String>(2)?,
+                                "unit": r.get::<_, String>(3)?,
+                                "price": r.get::<_, f64>(4)?,
+                                "sort_order": r.get::<_, i64>(5)?,
+                                "min_qty": r.get::<_, i64>(6)?,
+                                "active": r.get::<_, i64>(7)?,
+                                "updated_at": r.get::<_, String>(8)?,
+                            }))
+                        },
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?,
+                "shop_settings" => {
+                    let mut parts = row_id.splitn(2, '|');
+                    let sid = parts.next().unwrap_or("");
+                    let key = parts.next().unwrap_or("");
+                    if sid.is_empty() {
+                        None
+                    } else {
+                        self.conn
+                            .query_row(
+                                "SELECT shop_id,key,value,updated_at FROM shop_settings WHERE shop_id=?1 AND key=?2",
+                                params![sid, key],
+                                |r| {
+                                    Ok(json!({
+                                        "shop_id": r.get::<_, String>(0)?,
+                                        "key": r.get::<_, String>(1)?,
+                                        "value": r.get::<_, String>(2)?,
+                                        "updated_at": r.get::<_, String>(3)?,
+                                    }))
+                                },
+                            )
+                            .optional()
+                            .map_err(|e| e.to_string())?
+                    }
+                }
+                "sales" => self
+                    .conn
+                    .query_row(
+                        "SELECT id,shop_id,receipt_no,total,discount,note,paid,change,payment,status,void_reason,voided_at,staff,created_at,updated_at FROM sales WHERE id=?1",
+                        [&row_id],
+                        |r| {
+                            let sid = r.get::<_, String>(1)?;
+                            if sid.is_empty() {
+                                return Ok(Value::Null);
+                            }
+                            Ok(json!({
+                                "id": r.get::<_, String>(0)?,
+                                "shop_id": sid,
+                                "receipt_no": r.get::<_, String>(2)?,
+                                "total": r.get::<_, f64>(3)?,
+                                "discount": r.get::<_, f64>(4)?,
+                                "note": r.get::<_, String>(5)?,
+                                "paid": r.get::<_, f64>(6)?,
+                                "change": r.get::<_, f64>(7)?,
+                                "payment": r.get::<_, String>(8)?,
+                                "status": r.get::<_, String>(9)?,
+                                "void_reason": r.get::<_, String>(10)?,
+                                "voided_at": r.get::<_, Option<String>>(11)?,
+                                "staff": r.get::<_, String>(12)?,
+                                "created_at": r.get::<_, String>(13)?,
+                                "updated_at": r.get::<_, String>(14)?,
+                            }))
+                        },
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?
+                    .filter(|v| !v.is_null()),
+                "sale_items" => self
+                    .conn
+                    .query_row(
+                        "SELECT id,shop_id,sale_id,product_id,name,size,unit,price,qty,subtotal,created_at FROM sale_items WHERE id=?1",
+                        [&row_id],
+                        |r| {
+                            let sid = r.get::<_, String>(1)?;
+                            if sid.is_empty() {
+                                return Ok(Value::Null);
+                            }
+                            Ok(json!({
+                                "id": r.get::<_, String>(0)?,
+                                "shop_id": sid,
+                                "sale_id": r.get::<_, String>(2)?,
+                                "product_id": r.get::<_, String>(3)?,
+                                "name": r.get::<_, String>(4)?,
+                                "size": r.get::<_, String>(5)?,
+                                "unit": r.get::<_, String>(6)?,
+                                "price": r.get::<_, f64>(7)?,
+                                "qty": r.get::<_, i64>(8)?,
+                                "subtotal": r.get::<_, f64>(9)?,
+                                "created_at": r.get::<_, String>(10)?,
+                            }))
+                        },
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?
+                    .filter(|v| !v.is_null()),
+                "movements" => self
+                    .conn
+                    .query_row(
+                        "SELECT id,shop_id,doc_no,type,product_id,qty,balance_after,person,note,sale_id,created_at FROM movements WHERE id=?1",
+                        [&row_id],
+                        |r| {
+                            let sid = r.get::<_, String>(1)?;
+                            if sid.is_empty() {
+                                return Ok(Value::Null);
+                            }
+                            Ok(json!({
+                                "id": r.get::<_, String>(0)?,
+                                "shop_id": sid,
+                                "doc_no": r.get::<_, String>(2)?,
+                                "type": r.get::<_, String>(3)?,
+                                "product_id": r.get::<_, String>(4)?,
+                                "qty": r.get::<_, i64>(5)?,
+                                "balance_after": r.get::<_, i64>(6)?,
+                                "person": r.get::<_, String>(7)?,
+                                "note": r.get::<_, String>(8)?,
+                                "sale_id": r.get::<_, Option<String>>(9)?,
+                                "created_at": r.get::<_, String>(10)?,
+                            }))
+                        },
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?
+                    .filter(|v| !v.is_null()),
+                _ => None,
+            };
+
+            if let Some(val) = val_opt {
+                let entry = changes.entry(tbl).or_insert_with(|| Value::Array(Vec::new()));
+                if let Some(arr) = entry.as_array_mut() {
+                    arr.push(val);
+                }
+            }
+        }
+
+        Ok(PendingBatch {
+            changes,
+            max_seq,
+            count,
+        })
+    }
+
+    pub fn ack_pending(&self, max_seq: i64) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM outbox WHERE seq <= ?1", [max_seq])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn apply_pulled(&self, changes: &Map<String, Value>) -> Result<bool, String> {
+        let mut any = false;
+        if let Some(arr) = changes.get("products").and_then(|v| v.as_array()) {
+            for r in arr {
+                any = true;
+                self.conn
+                    .execute(
+                        "INSERT INTO products (id,name,size,unit,price,sort_order,min_qty,active,updated_at)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+                         ON CONFLICT(id) DO UPDATE SET name=excluded.name,size=excluded.size,unit=excluded.unit,price=excluded.price,sort_order=excluded.sort_order,min_qty=excluded.min_qty,active=excluded.active,updated_at=excluded.updated_at
+                         WHERE excluded.updated_at > products.updated_at",
+                        params![
+                            r["id"].as_str().unwrap_or(""),
+                            r["name"].as_str().unwrap_or(""),
+                            r["size"].as_str().unwrap_or(""),
+                            r["unit"].as_str().unwrap_or("ใบ"),
+                            r["price"].as_f64().unwrap_or(0.0),
+                            r["sort_order"].as_i64().unwrap_or(0),
+                            r["min_qty"].as_i64().unwrap_or(0),
+                            r["active"].as_i64().unwrap_or(1),
+                            r["updated_at"].as_str().unwrap_or(""),
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        if let Some(arr) = changes.get("shop_settings").and_then(|v| v.as_array()) {
+            for r in arr {
+                any = true;
+                self.conn
+                    .execute(
+                        "INSERT INTO shop_settings (shop_id,key,value,updated_at) VALUES (?1,?2,?3,?4)
+                         ON CONFLICT(shop_id,key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at
+                         WHERE excluded.updated_at > shop_settings.updated_at",
+                        params![
+                            r["shop_id"].as_str().unwrap_or(""),
+                            r["key"].as_str().unwrap_or(""),
+                            r["value"].as_str().unwrap_or(""),
+                            r["updated_at"].as_str().unwrap_or(""),
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        if let Some(arr) = changes.get("sales").and_then(|v| v.as_array()) {
+            for r in arr {
+                any = true;
+                self.conn
+                    .execute(
+                        "INSERT INTO sales (id,shop_id,receipt_no,total,discount,note,paid,change,payment,status,void_reason,voided_at,staff,created_at,updated_at)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+                         ON CONFLICT(id) DO UPDATE SET shop_id=excluded.shop_id,receipt_no=excluded.receipt_no,total=excluded.total,discount=excluded.discount,note=excluded.note,paid=excluded.paid,change=excluded.change,payment=excluded.payment,status=excluded.status,void_reason=excluded.void_reason,voided_at=excluded.voided_at,staff=excluded.staff,created_at=excluded.created_at,updated_at=excluded.updated_at
+                         WHERE excluded.updated_at > sales.updated_at",
+                        params![
+                            r["id"].as_str().unwrap_or(""),
+                            r["shop_id"].as_str().unwrap_or(""),
+                            r["receipt_no"].as_str().unwrap_or(""),
+                            r["total"].as_f64().unwrap_or(0.0),
+                            r["discount"].as_f64().unwrap_or(0.0),
+                            r["note"].as_str().unwrap_or(""),
+                            r["paid"].as_f64().unwrap_or(0.0),
+                            r["change"].as_f64().unwrap_or(0.0),
+                            r["payment"].as_str().unwrap_or("CASH"),
+                            r["status"].as_str().unwrap_or("PAID"),
+                            r["void_reason"].as_str().unwrap_or(""),
+                            r["voided_at"].as_str(),
+                            r["staff"].as_str().unwrap_or(""),
+                            r["created_at"].as_str().unwrap_or(""),
+                            r["updated_at"].as_str().unwrap_or(""),
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        if let Some(arr) = changes.get("sale_items").and_then(|v| v.as_array()) {
+            for r in arr {
+                any = true;
+                self.conn
+                    .execute(
+                        "INSERT OR IGNORE INTO sale_items (id,shop_id,sale_id,product_id,name,size,unit,price,qty,subtotal,created_at)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                        params![
+                            r["id"].as_str().unwrap_or(""),
+                            r["shop_id"].as_str().unwrap_or(""),
+                            r["sale_id"].as_str().unwrap_or(""),
+                            r["product_id"].as_str().unwrap_or(""),
+                            r["name"].as_str().unwrap_or(""),
+                            r["size"].as_str().unwrap_or(""),
+                            r["unit"].as_str().unwrap_or("ใบ"),
+                            r["price"].as_f64().unwrap_or(0.0),
+                            r["qty"].as_i64().unwrap_or(0),
+                            r["subtotal"].as_f64().unwrap_or(0.0),
+                            r["created_at"].as_str().unwrap_or(""),
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        if let Some(arr) = changes.get("movements").and_then(|v| v.as_array()) {
+            for r in arr {
+                any = true;
+                self.conn
+                    .execute(
+                        "INSERT OR IGNORE INTO movements (id,shop_id,doc_no,type,product_id,qty,balance_after,person,note,sale_id,created_at)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                        params![
+                            r["id"].as_str().unwrap_or(""),
+                            r["shop_id"].as_str().unwrap_or(""),
+                            r["doc_no"].as_str().unwrap_or(""),
+                            r["type"].as_str().unwrap_or("IN"),
+                            r["product_id"].as_str().unwrap_or(""),
+                            r["qty"].as_i64().unwrap_or(0),
+                            r["balance_after"].as_i64().unwrap_or(0),
+                            r["person"].as_str().unwrap_or(""),
+                            r["note"].as_str().unwrap_or(""),
+                            r["sale_id"].as_str(),
+                            r["created_at"].as_str().unwrap_or(""),
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        if any {
+            self.recompute_stock()?;
+        }
+        Ok(any)
+    }
+
+    pub fn get_cursor(&self, tbl: &str) -> i64 {
+        self.get_local(&format!("cursor_{tbl}"), "0")
+            .parse::<i64>()
+            .unwrap_or(0)
+    }
+
+    pub fn set_cursor(&self, tbl: &str, v: i64) -> Result<(), String> {
+        self.set_local(&format!("cursor_{tbl}"), &v.to_string())
+    }
+}

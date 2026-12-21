@@ -2,6 +2,9 @@ name = "packpos-sync"
 main = "src/index.js"
 compatibility_date = "2024-12-01"
 
+[vars]
+MIN_APP_VERSION = "2.0.0"
+
 [assets]
 directory = "./web/dist"
 binding = "ASSETS"

@@ -1,0 +1,149 @@
+export type DesktopPage = 'pos' | 'stock' | 'products' | 'history' | 'settings';
+
+export type VatMode = 'NONE' | 'INCLUDED' | 'EXCLUDED';
+
+export interface Product {
+  id: string;
+  name: string;
+  size: string;
+  unit: string;
+  price: number;
+  sort_order: number;
+  min_qty: number;
+  active: number;
+  stock_qty: number;
+  updated_at: string;
+}
+
+export interface SaveProductInput {
+  id?: string;
+  name: string;
+  size?: string;
+  unit?: string;
+  price?: number;
+  min_qty?: number;
+  sort_order?: number;
+}
+
+export interface Movement {
+  id: string;
+  shop_id: string;
+  doc_no: string;
+  type: 'IN' | 'OUT' | 'ADJUST' | 'SALE' | 'VOID';
+  product_id: string;
+  qty: number;
+  balance_after: number;
+  person: string;
+  note: string;
+  sale_id: string | null;
+  created_at: string;
+  name: string;
+  size: string;
+  unit: string;
+}
+
+export interface SaleItem {
+  id: string;
+  shop_id: string;
+  sale_id: string;
+  product_id: string;
+  name: string;
+  size: string;
+  unit: string;
+  price: number;
+  qty: number;
+  subtotal: number;
+  created_at: string;
+}
+
+export interface Sale {
+  id: string;
+  shop_id: string;
+  receipt_no: string;
+  total: number;
+  discount: number;
+  note: string;
+  paid: number;
+  change: number;
+  payment: 'CASH' | 'TRANSFER';
+  status: 'PAID' | 'VOID';
+  void_reason: string;
+  voided_at: string | null;
+  staff: string;
+  created_at: string;
+  updated_at: string;
+  items?: SaleItem[];
+  items_text?: string | null;
+}
+
+export interface SalesSummary {
+  bills: number;
+  total: number;
+  discount: number;
+  cash: number;
+  transfer: number;
+  voided: number;
+}
+
+export interface SalesItemSummaryRow {
+  name: string;
+  size: string;
+  unit: string;
+  qty: number;
+  subtotal: number;
+}
+
+export interface DailyReportData {
+  summary: SalesSummary;
+  items: SalesItemSummaryRow[];
+  printed_at: string;
+}
+
+export interface ShopInfo {
+  id: string;
+  code: string;
+  name: string;
+}
+
+export interface LicenseStatus {
+  loaded: boolean;
+  state: 'active' | 'expiring' | 'grace' | 'expired' | 'suspended' | 'clock_tampered';
+  plan: string;
+  expires_at: string | null;
+  max_devices: number;
+  days_left: number | null;
+  grace_left: number | null;
+  read_only: boolean;
+}
+
+export interface SyncStatus {
+  state: 'off' | 'syncing' | 'ok' | 'offline' | 'error';
+  pending: number;
+  last_sync: string;
+  error: string;
+  shop: ShopInfo | null;
+  license: LicenseStatus;
+  changed: boolean;
+}
+
+export interface SyncConfigView {
+  device_no: string;
+  shop_code: string;
+  shop_label: string;
+  connected: boolean;
+}
+
+export interface SettingsMap {
+  shop_name: string;
+  address: string;
+  phone: string;
+  tax_id: string;
+  vat_mode: VatMode;
+  footer: string;
+  logo: string;
+  qr_image: string;
+  qr_label: string;
+  printer: string;
+  paper_width: '58' | '80';
+  [key: string]: string;
+}

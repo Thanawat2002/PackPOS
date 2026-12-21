@@ -1,6 +1,27 @@
+# Dependencies & Build outputs
 node_modules/
 dist/
-.DS_Store
+src-tauri/target/
+src-tauri/gen/schemas/
+release-assets/
+
+# Env & Signing keys
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Local SQLite & Backups
 *.db
 *.db-wal
 *.db-shm
+*.db.before-*
+backups/
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+
+ROADMAP.md

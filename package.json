@@ -1,45 +1,41 @@
 {
   "name": "packpos",
-  "version": "1.3.6",
-  "description": "โปรแกรมสต๊อกกล่องพัสดุ",
-  "main": "src/main/index.js",
+  "version": "2.0.0",
+  "description": "โปรแกรมสต๊อกและขายหน้าร้าน PackPOS (Tauri + Rust + React)",
+  "private": true,
+  "type": "module",
   "scripts": {
-    "start": "electron .",
-    "postinstall": "electron-builder install-app-deps",
-    "dist:win": "electron-builder --win nsis --x64 --publish never && electron-builder install-app-deps",
-    "release": "npm run dist:win && node scripts/release.js"
-  },
-  "build": {
-    "appId": "local.packpos",
-    "productName": "PackPOS",
-    "files": [
-      "src/main/**",
-      "src/renderer/**",
-      "build/icon.png"
-    ],
-    "win": {
-      "target": "nsis",
-      "icon": "build/icon.ico"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "artifactName": "PackPOS-Setup-${version}.${ext}"
-    },
-    "publish": [
-      {
-        "provider": "github",
-        "owner": "Thanawat2002",
-        "repo": "PackPOS"
-      }
-    ]
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
   },
   "dependencies": {
-    "better-sqlite3": "^11.7.0",
-    "electron-updater": "^6.8.11"
+    "@radix-ui/react-checkbox": "^1.4.6",
+    "@radix-ui/react-dialog": "^1.3.6",
+    "@radix-ui/react-slot": "^1.5.4",
+    "@tauri-apps/api": "^2.5.0",
+    "@tauri-apps/plugin-dialog": "^2.2.2",
+    "@tauri-apps/plugin-updater": "^2.7.1",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.94.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "sonner": "^2.0.8",
+    "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
-    "electron": "^33.2.1",
-    "electron-builder": "^25.1.8"
+    "@tailwindcss/vite": "^4.3.5",
+    "@tauri-apps/cli": "^2.5.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.8.0",
+    "vite": "^6.2.0"
   }
 }

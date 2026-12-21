@@ -1,0 +1,190 @@
+import { useCallback, useEffect, useState } from 'react';
+import { check } from '@tauri-apps/plugin-updater';
+import { Toaster, toast } from 'sonner';
+import { HistoryPage } from '@/components/HistoryPage';
+import { LoginScreen } from '@/components/LoginScreen';
+import { PosPage } from '@/components/PosPage';
+import { PrintPreviewModal } from '@/components/PrintPreviewModal';
+import { ProductsPage } from '@/components/ProductsPage';
+import { SettingsPage } from '@/components/SettingsPage';
+import { Sidebar } from '@/components/Sidebar';
+import { StockPage } from '@/components/StockPage';
+import { api } from '@/lib/api';
+import type { DesktopPage, Product, SettingsMap, SyncStatus } from '@/types';
+
+const DEFAULT_SETTINGS: SettingsMap = {
+  shop_name: 'PackPOS',
+  address: '',
+  phone: '',
+  tax_id: '',
+  vat_mode: 'NONE',
+  footer: 'ขอบคุณค่ะ',
+  logo: '',
+  qr_image: '',
+  qr_label: '',
+  printer: '',
+  paper_width: '58',
+};
+
+export default function App() {
+  const [ready, setReady] = useState(false);
+  const [connected, setConnected] = useState(false);
+  const [page, setPage] = useState<DesktopPage>('pos');
+  const [version, setVersion] = useState('2.0.0');
+  const [products, setProducts] = useState<Product[]>([]);
+  const [staffList, setStaffList] = useState<string[]>([]);
+  const [settings, setSettings] = useState<SettingsMap>(DEFAULT_SETTINGS);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+  const [preview, setPreview] = useState<{ title: string; html: string } | null>(null);
+  const [updateAvailable, setUpdateAvailable] = useState<string | null>(null);
+
+  const loadData = useCallback(async () => {
+    try {
+      const [prods, staff, sets, st] = await Promise.all([
+        api.listProducts(true),
+        api.listStaff(),
+        api.getSettings(),
+        api.syncStatus(),
+      ]);
+      setProducts(prods);
+      setStaffList(staff);
+      setSettings({ ...DEFAULT_SETTINGS, ...sets });
+      setSyncStatus(st);
+    } catch (err) {
+      toast.error(String(err));
+    }
+  }, []);
+
+  const checkForUpdate = useCallback(async (silent = true) => {
+    try {
+      const update = await check();
+      if (update) {
+        setUpdateAvailable(update.version);
+        if (!silent) toast.success(`พบเวอร์ชันใหม่ v${update.version}`);
+      } else if (!silent) {
+        toast.info('ใช้งานเวอร์ชันล่าสุดอยู่แล้ว');
+      }
+    } catch {
+      if (!silent) toast.error('เช็กอัปเดตไม่สำเร็จ');
+    }
+  }, []);
+
+  async function installUpdate() {
+    try {
+      toast.info('กำลังดาวน์โหลดและติดตั้งอัปเดต...');
+      const update = await check();
+      if (update) {
+        await update.downloadAndInstall();
+      }
+    } catch (err) {
+      toast.error(`อัปเดตไม่สำเร็จ: ${String(err)}`);
+    }
+  }
+
+  useEffect(() => {
+    Promise.all([api.appVersion(), api.syncConfig()])
+      .then(([ver, cfg]) => {
+        setVersion(ver);
+        setConnected(cfg.connected);
+        setReady(true);
+        if (cfg.connected) loadData();
+      })
+      .catch(() => setReady(true));
+
+    const unlistenPromise = api.onSyncStatus((st) => {
+      setSyncStatus(st);
+      if (st.changed) loadData();
+    });
+
+    checkForUpdate(true);
+    return () => {
+      unlistenPromise.then((fn) => fn()).catch(() => {});
+    };
+  }, [loadData, checkForUpdate]);
+
+  if (!ready) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
+        กำลังโหลด PackPOS...
+      </div>
+    );
+  }
+
+  if (!connected) {
+    return (
+      <>
+        <LoginScreen
+          version={version}
+          onConnected={() => {
+            setConnected(true);
+            loadData();
+          }}
+        />
+        <Toaster position="bottom-center" richColors />
+      </>
+    );
+  }
+
+  const readOnly = Boolean(syncStatus?.license?.read_only);
+
+  return (
+    <div className="flex min-h-screen bg-background">
+      <Sidebar
+        page={page}
+        onNavigate={setPage}
+        syncStatus={syncStatus}
+        onSyncNow={() => api.syncNow().catch(() => {})}
+        version={version}
+        updateAvailable={updateAvailable}
+        onInstallUpdate={installUpdate}
+      />
+
+      <main className="min-w-0 flex-1 overflow-y-auto p-4">
+        {page === 'pos' && (
+          <PosPage
+            products={products}
+            staffList={staffList}
+            settings={settings}
+            readOnly={readOnly}
+            onRefresh={loadData}
+            onPreview={setPreview}
+          />
+        )}
+        {page === 'stock' && (
+          <StockPage
+            products={products}
+            settings={settings}
+            readOnly={readOnly}
+            onRefresh={loadData}
+            onPreview={setPreview}
+          />
+        )}
+        {page === 'products' && (
+          <ProductsPage products={products} readOnly={readOnly} onRefresh={loadData} />
+        )}
+        {page === 'history' && (
+          <HistoryPage
+            settings={settings}
+            readOnly={readOnly}
+            onRefresh={loadData}
+            onPreview={setPreview}
+          />
+        )}
+        {page === 'settings' && (
+          <SettingsPage
+            settings={settings}
+            staffList={staffList}
+            license={syncStatus?.license || null}
+            onRefresh={loadData}
+            onLogout={() => setConnected(false)}
+            onPreview={setPreview}
+            onCheckUpdate={() => checkForUpdate(false)}
+          />
+        )}
+      </main>
+
+      <PrintPreviewModal preview={preview} onClose={() => setPreview(null)} />
+      <Toaster position="bottom-center" richColors />
+    </div>
+  );
+}
