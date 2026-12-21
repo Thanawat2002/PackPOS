@@ -3,8 +3,7 @@ main = "src/index.js"
 compatibility_date = "2024-12-01"
 
 [vars]
-# ตั้งกลับเป็น "2.0.0" หลังจากปล่อย GitHub Release v2.0.0 แล้ว
-MIN_APP_VERSION = ""
+MIN_APP_VERSION = "2.0.0"
 
 [assets]
 directory = "./web/dist"
