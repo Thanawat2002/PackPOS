@@ -219,7 +219,9 @@ export function PosPage({
         if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
           onPreview({ title: `ใบเสร็จ #${created.receipt_no}`, html });
         } else {
-          api.printHtml(html, `ใบเสร็จ #${created.receipt_no}`).catch(() => {});
+          api
+            .printHtml(html, `ใบเสร็จ #${created.receipt_no}`)
+            .catch((err) => toast.error(String(err)));
         }
       }
     } catch (err) {
@@ -634,7 +636,7 @@ export function PosPage({
                       buildReceipt(lastSale, settings, true),
                       `ใบเสร็จ #${lastSale.receipt_no}`
                     )
-                    .catch(() => {})
+                    .catch((err) => toast.error(String(err)))
                 }
                 className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 hover:bg-slate-100 hover:text-slate-900"
                 title="พิมพ์ซ้ำ"

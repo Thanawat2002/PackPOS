@@ -1,5 +1,6 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { Printer } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { api } from '@/lib/api';
@@ -11,19 +12,29 @@ interface PrintPreviewModalProps {
 
 export function PrintPreviewModal({ preview, onClose }: PrintPreviewModalProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const [printing, setPrinting] = useState(false);
 
-  function handlePrint() {
-    if (!preview) return;
+  async function handlePrint() {
+    if (!preview || printing) return;
     const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
     if (isMobile && iframeRef.current?.contentWindow) {
       iframeRef.current.contentWindow.focus();
       iframeRef.current.contentWindow.print();
       return;
     }
-    api.printHtml(preview.html, preview.title).catch(() => {
-      iframeRef.current?.contentWindow?.print();
-    });
-    onClose();
+    setPrinting(true);
+    try {
+      await api.printHtml(preview.html, preview.title);
+      onClose();
+    } catch (err) {
+      toast.error(String(err));
+      if (iframeRef.current?.contentWindow) {
+        iframeRef.current.contentWindow.focus();
+        iframeRef.current.contentWindow.print();
+      }
+    } finally {
+      setPrinting(false);
+    }
   }
 
   return (
@@ -46,9 +57,9 @@ export function PrintPreviewModal({ preview, onClose }: PrintPreviewModalProps) 
               <Button variant="outline" onClick={onClose}>
                 ปิด
               </Button>
-              <Button onClick={handlePrint}>
+              <Button onClick={handlePrint} disabled={printing}>
                 <Printer className="h-4 w-4" />
-                พิมพ์
+                {printing ? 'กำลังพิมพ์...' : 'พิมพ์'}
               </Button>
             </div>
           </div>

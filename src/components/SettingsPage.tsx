@@ -377,7 +377,12 @@ export function SettingsPage({
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => api.printHtml(buildTestHtml(), 'ทดสอบพิมพ์').catch(() => {})}
+                onClick={() =>
+                  api
+                    .printHtml(buildTestHtml(), 'ทดสอบพิมพ์')
+                    .then(() => toast.success('ส่งคำสั่งพิมพ์แล้ว'))
+                    .catch((err) => toast.error(String(err)))
+                }
               >
                 <Printer className="h-4 w-4" />
                 ทดสอบพิมพ์

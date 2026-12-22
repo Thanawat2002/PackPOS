@@ -514,19 +514,22 @@ fn list_printers() -> Vec<String> {
 }
 
 #[tauri::command]
-fn print_html(
+async fn print_html(
     state: State<'_, AppState>,
     app: AppHandle,
     html: String,
     title: String,
 ) -> Result<(), String> {
-    let settings = state.db.lock().map_err(|_| "DB lock error")?.get_settings();
-    let printer_name = settings.get("printer").cloned().unwrap_or_default();
-    let paper_width = settings
-        .get("paper_width")
-        .cloned()
-        .unwrap_or_else(|| "58".to_string());
-    printer::print_html(&app, &html, &title, &printer_name, &paper_width)
+    let (printer_name, paper_width) = {
+        let settings = state.db.lock().map_err(|_| "DB lock error")?.get_settings();
+        let printer_name = settings.get("printer").cloned().unwrap_or_default();
+        let paper_width = settings
+            .get("paper_width")
+            .cloned()
+            .unwrap_or_else(|| "58".to_string());
+        (printer_name, paper_width)
+    };
+    printer::print_html(&app, &html, &title, &printer_name, &paper_width).await
 }
 
 #[tauri::command]

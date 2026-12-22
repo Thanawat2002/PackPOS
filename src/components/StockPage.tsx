@@ -405,7 +405,9 @@ export function StockPage({
                             className="h-7 w-7"
                             title="พิมพ์ซ้ำ"
                             onClick={() =>
-                              api.printHtml(buildSlip(m, settings, true), m.doc_no).catch(() => {})
+                              api
+                                .printHtml(buildSlip(m, settings, true), m.doc_no)
+                                .catch((err) => toast.error(String(err)))
                             }
                           >
                             <Printer className="h-3.5 w-3.5" />
