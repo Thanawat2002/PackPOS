@@ -10,7 +10,7 @@
 const TABLES = {
   products: {
     mode: 'lww', scoped: true, key: ['id'],
-    cols: ['id', 'shop_id', 'name', 'size', 'unit', 'price', 'sort_order', 'min_qty', 'active', 'barcode', 'updated_at'],
+    cols: ['id', 'shop_id', 'name', 'size', 'unit', 'price', 'sort_order', 'min_qty', 'active', 'barcode', 'category', 'image', 'updated_at'],
   },
   shop_settings: {
     mode: 'lww', scoped: true, key: ['shop_id', 'key'],
@@ -18,7 +18,7 @@ const TABLES = {
   },
   sales: {
     mode: 'lww', scoped: true, key: ['id'],
-    cols: ['id', 'shop_id', 'receipt_no', 'total', 'discount', 'note', 'paid', 'change', 'payment', 'status', 'void_reason', 'voided_at', 'staff', 'shift_id', 'created_at', 'updated_at'],
+    cols: ['id', 'shop_id', 'receipt_no', 'total', 'discount', 'note', 'paid', 'change', 'payment', 'cash_amount', 'transfer_amount', 'status', 'void_reason', 'voided_at', 'staff', 'shift_id', 'created_at', 'updated_at'],
   },
   shifts: {
     mode: 'lww', scoped: true, key: ['id'],
@@ -146,7 +146,7 @@ async function touchShop(req, env, shop) {
  * - lww: แทนที่เมื่อ updated_at ใหม่กว่า และต้องเป็นแถวของร้านเดียวกัน
  * - append: มีอยู่แล้วไม่แตะ
  */
-const COL_DEFAULT_SQL = { discount: '0', note: "''", barcode: "''", shift_id: "''" };
+const COL_DEFAULT_SQL = { discount: '0', note: "''", barcode: "''", category: "''", image: "''", shift_id: "''", cash_amount: '0', transfer_amount: '0' };
 function upsertSql(name) {
   const t = TABLES[name];
   const select = t.cols.map((c) => {
@@ -965,8 +965,8 @@ async function adminSummary(env, url, who) {
     env.DB.prepare(`SELECT shop_id, substr(created_at, 1, 10) AS day,
         SUM(status = 'PAID') AS bills,
         COALESCE(SUM(CASE WHEN status = 'PAID' THEN total END), 0) AS total,
-        COALESCE(SUM(CASE WHEN status = 'PAID' AND payment = 'CASH' THEN total END), 0) AS cash,
-        COALESCE(SUM(CASE WHEN status = 'PAID' AND payment = 'TRANSFER' THEN total END), 0) AS transfer,
+        COALESCE(SUM(CASE WHEN status = 'PAID' AND payment = 'MIXED' THEN cash_amount WHEN status = 'PAID' AND payment = 'CASH' THEN total END), 0) AS cash,
+        COALESCE(SUM(CASE WHEN status = 'PAID' AND payment = 'MIXED' THEN transfer_amount WHEN status = 'PAID' AND payment = 'TRANSFER' THEN total END), 0) AS transfer,
         SUM(status = 'VOID') AS voided
       FROM sales WHERE created_at >= ? AND created_at < ?${sfDaily.sql} GROUP BY shop_id, day ORDER BY day`).bind(chartFrom, end, ...sfDaily.args),
     env.DB.prepare(`SELECT i.product_id, i.name, i.size, i.unit, SUM(i.qty) AS qty, SUM(i.subtotal) AS revenue
@@ -1054,7 +1054,7 @@ async function adminSales(env, url, who) {
   const sf = inClause('shop_id', scopeIds);
   const status = url.searchParams.get('status') || '';
   const st = ['PAID', 'VOID'].includes(status) ? { sql: ' AND status = ?', args: [status] } : { sql: '', args: [] };
-  const { results } = await env.DB.prepare(`SELECT id, shop_id, receipt_no, total, discount, note, paid, change, payment, status, void_reason, voided_at, staff, created_at
+  const { results } = await env.DB.prepare(`SELECT id, shop_id, receipt_no, total, discount, note, paid, change, payment, cash_amount, transfer_amount, status, void_reason, voided_at, staff, created_at
       FROM sales WHERE created_at >= ? AND created_at < ?${sf.sql}${st.sql} ORDER BY created_at DESC LIMIT 1000`)
     .bind(from, end, ...sf.args, ...st.args).all();
   return json({ ok: true, sales: results, truncated: results.length === 1000 });
@@ -1106,8 +1106,8 @@ async function adminShifts(env, url, who) {
               COUNT(CASE WHEN status = 'VOID' THEN 1 END) AS void_count,
               COALESCE(SUM(CASE WHEN status = 'PAID' THEN total ELSE 0 END), 0) AS total_sales,
               COALESCE(SUM(CASE WHEN status = 'PAID' THEN discount ELSE 0 END), 0) AS discount_total,
-              COALESCE(SUM(CASE WHEN status = 'PAID' AND payment = 'CASH' THEN total ELSE 0 END), 0) AS cash_sales,
-              COALESCE(SUM(CASE WHEN status = 'PAID' AND payment = 'TRANSFER' THEN total ELSE 0 END), 0) AS transfer_sales
+              COALESCE(SUM(CASE WHEN status = 'PAID' AND payment = 'MIXED' THEN cash_amount WHEN status = 'PAID' AND payment = 'CASH' THEN total ELSE 0 END), 0) AS cash_sales,
+              COALESCE(SUM(CASE WHEN status = 'PAID' AND payment = 'MIXED' THEN transfer_amount WHEN status = 'PAID' AND payment = 'TRANSFER' THEN total ELSE 0 END), 0) AS transfer_sales
        FROM sales WHERE shift_id IN (${ph}) GROUP BY shift_id`
     ).bind(...openIds).all();
     const liveById = new Map((liveRows || []).map((r) => [r.shift_id, r]));
@@ -1137,7 +1137,7 @@ async function adminShiftSales(env, shiftId, who) {
   }
   const [salesRes, movesRes] = await env.DB.batch([
     env.DB.prepare(
-      `SELECT id, shop_id, receipt_no, total, discount, note, paid, change, payment, status, void_reason, voided_at, staff, created_at
+      `SELECT id, shop_id, receipt_no, total, discount, note, paid, change, payment, cash_amount, transfer_amount, status, void_reason, voided_at, staff, created_at
        FROM sales WHERE shift_id = ? ORDER BY created_at DESC LIMIT 500`
     ).bind(shiftId),
     env.DB.prepare(

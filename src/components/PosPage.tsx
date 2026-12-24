@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Banknote,
   Barcode,
   ChevronDown,
@@ -32,6 +33,7 @@ import type { Product, Sale, SettingsMap, Shift } from '@/types';
 
 interface PosPageProps {
   products: Product[];
+  categories: string[];
   staffList: string[];
   activeShift: Shift | null;
   settings: SettingsMap;
@@ -44,6 +46,7 @@ type StockFilter = 'all' | 'in' | 'low';
 
 export function PosPage({
   products,
+  categories: savedCategories,
   staffList,
   activeShift,
   settings,
@@ -53,11 +56,13 @@ export function PosPage({
 }: PosPageProps) {
   const [search, setSearch] = useState('');
   const [stockFilter, setStockFilter] = useState<StockFilter>('all');
+  const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [cart, setCart] = useState<Record<string, number>>({});
   const [discount, setDiscount] = useState('');
   const [note, setNote] = useState('');
-  const [payment, setPayment] = useState<'CASH' | 'TRANSFER'>('CASH');
+  const [payment, setPayment] = useState<'CASH' | 'TRANSFER' | 'MIXED'>('CASH');
   const [paid, setPaid] = useState('');
+  const [transferPaid, setTransferPaid] = useState('');
   const [staff, setStaff] = useState(activeShift?.staff || '');
 
   useEffect(() => {
@@ -65,7 +70,12 @@ export function PosPage({
       setStaff(activeShift.staff);
     }
   }, [activeShift?.id, activeShift?.staff]);
-  const [autoPrint, setAutoPrint] = useState(true);
+  const [autoPrint, setAutoPrint] = useState(settings.auto_print !== '0');
+  const showQr = settings.show_qr !== '0';
+
+  useEffect(() => {
+    setAutoPrint(settings.auto_print !== '0');
+  }, [settings.auto_print]);
   const [showExtras, setShowExtras] = useState(false);
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -78,19 +88,82 @@ export function PosPage({
   const scanBuf = useRef('');
   const scanTime = useRef(0);
 
+  const { categories, categoryCounts, hasUncategorized, activeCount } = useMemo(() => {
+    const counts = new Map<string, number>();
+    let uncat = 0;
+    let totalActive = 0;
+    for (const p of products) {
+      if (p.active !== 1) continue;
+      totalActive += 1;
+      const c = (p.category || '').trim();
+      if (c) {
+        counts.set(c, (counts.get(c) || 0) + 1);
+      } else {
+        uncat += 1;
+      }
+    }
+    const ordered = [
+      ...new Set([
+        ...savedCategories.map((c) => c.trim()).filter((c) => c && counts.has(c)),
+        ...[...counts.keys()].sort((a, b) => a.localeCompare(b, 'th')),
+      ]),
+    ];
+    return {
+      categories: ordered,
+      categoryCounts: counts,
+      hasUncategorized: uncat > 0,
+      activeCount: totalActive,
+    };
+  }, [products, savedCategories]);
+
+  const effectiveCategory =
+    categoryFilter === 'ALL' ||
+    (categoryFilter === '__NONE__' && hasUncategorized) ||
+    categories.includes(categoryFilter)
+      ? categoryFilter
+      : 'ALL';
+
   const activeProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return products
       .filter((p) => {
         if (p.active !== 1) return false;
+        if (effectiveCategory === '__NONE__') {
+          if ((p.category || '').trim() !== '') return false;
+        } else if (effectiveCategory !== 'ALL') {
+          if ((p.category || '').trim() !== effectiveCategory) return false;
+        }
         if (stockFilter === 'in' && p.stock_qty <= 0) return false;
         if (stockFilter === 'low' && !(p.stock_qty > 0 && p.min_qty > 0 && p.stock_qty <= p.min_qty)) {
           return false;
         }
-        return !q || `${p.name} ${p.size} ${p.barcode}`.toLowerCase().includes(q);
+        return !q || `${p.name} ${p.size} ${p.barcode} ${p.category || ''}`.toLowerCase().includes(q);
       })
       .sort(sortProducts);
-  }, [products, search, stockFilter]);
+  }, [products, search, stockFilter, effectiveCategory]);
+
+  const groupedByCategory = useMemo(() => {
+    if (effectiveCategory !== 'ALL' || categories.length === 0) return null;
+    const map = new Map<string, Product[]>();
+    const uncat: Product[] = [];
+    for (const p of activeProducts) {
+      const c = (p.category || '').trim();
+      if (c) {
+        const arr = map.get(c);
+        if (arr) arr.push(p);
+        else map.set(c, [p]);
+      } else {
+        uncat.push(p);
+      }
+    }
+    const groups: { name: string; items: Product[] }[] = [];
+    for (const cat of categories) {
+      const items = map.get(cat);
+      if (items?.length) groups.push({ name: cat, items });
+    }
+    if (uncat.length) groups.push({ name: 'อื่นๆ', items: uncat });
+    return groups;
+  }, [activeProducts, categories, effectiveCategory]);
 
   const cartLines = useMemo(() => {
     return Object.entries(cart)
@@ -109,8 +182,36 @@ export function PosPage({
   const afterDisc = r2(Math.max(0, subtotal - discVal));
   const vatAdded = settings.vat_mode === 'EXCLUDED' ? r2(afterDisc * 0.07) : 0;
   const total = r2(afterDisc + vatAdded);
-  const paidNum = payment === 'CASH' ? Number(paid) || 0 : total;
+  const rawTransfer = transferPaid.trim() === '' ? null : r2(Math.max(0, Number(transferPaid) || 0));
+  const rawCash = paid.trim() === '' ? null : r2(Math.max(0, Number(paid) || 0));
+  const transferNum =
+    payment === 'MIXED'
+      ? rawTransfer ?? 0
+      : payment === 'TRANSFER'
+        ? total
+        : 0;
+  const cashNeeded = payment === 'MIXED' ? r2(Math.max(0, total - transferNum)) : total;
+  const cashInputNum =
+    payment === 'CASH'
+      ? rawCash ?? 0
+      : payment === 'MIXED'
+        ? rawCash ?? 0
+        : 0;
+  const paidNum =
+    payment === 'CASH'
+      ? cashInputNum
+      : payment === 'MIXED'
+        ? r2(cashInputNum + transferNum)
+        : total;
   const change = r2(paidNum - total);
+  const qrAmount = payment === 'MIXED' ? transferNum : total;
+  const mixedValid =
+    total > 0 &&
+    rawCash !== null &&
+    rawTransfer !== null &&
+    rawCash > 0 &&
+    rawTransfer > 0 &&
+    Math.abs(r2(rawCash + rawTransfer) - total) < 0.005;
 
   // ปิด Mobile Cart Sheet อัตโนมัติถ้าตะกร้าว่าง
   useEffect(() => {
@@ -119,11 +220,11 @@ export function PosPage({
     }
   }, [cartLines.length, mobileCartOpen]);
 
-  // สร้าง Dynamic PromptPay QR อัตโนมัติเมื่อเลือก "โอนเงิน" และมียอด > 0
+  // สร้าง Dynamic PromptPay QR อัตโนมัติเมื่อเปิดแสดง QR และเลือก "โอนเงิน" หรือ "ผสม" ที่มียอดโอน > 0
   useEffect(() => {
     let active = true;
-    if (payment === 'TRANSFER' && settings.promptpay_id && total > 0) {
-      generatePromptPayQrDataUrl(settings.promptpay_id, total, 260)
+    if (showQr && (payment === 'TRANSFER' || payment === 'MIXED') && settings.promptpay_id && qrAmount > 0) {
+      generatePromptPayQrDataUrl(settings.promptpay_id, qrAmount, 260)
         .then((url) => {
           if (active) setQrUrl(url);
         })
@@ -136,7 +237,7 @@ export function PosPage({
     return () => {
       active = false;
     };
-  }, [payment, settings.promptpay_id, total]);
+  }, [showQr, payment, settings.promptpay_id, qrAmount]);
 
   const addToCart = useCallback((p: Product) => {
     if (p.stock_qty <= 0) {
@@ -196,12 +297,22 @@ export function PosPage({
       toast.error('รับเงินไม่พอ');
       return;
     }
+    if (payment === 'TRANSFER' && !showQr && rawTransfer !== null && rawTransfer + 0.001 < total) {
+      toast.error('ยอดโอนไม่พอ');
+      return;
+    }
+    if (payment === 'MIXED' && !mixedValid) {
+      toast.error('กรุณากรอกยอดเงินสดและเงินโอนให้รวมเท่ากับยอดสินค้า');
+      return;
+    }
     setBusy(true);
     try {
       const created = await api.createSale({
         items: cartLines.map((l) => ({ product_id: l.p.id, qty: l.qty })),
         payment,
         paid: paidNum,
+        cash_amount: payment === 'MIXED' ? cashInputNum : undefined,
+        transfer_amount: payment === 'MIXED' ? transferNum : undefined,
         discount: discVal,
         note: note.trim(),
         staff,
@@ -211,6 +322,7 @@ export function PosPage({
       setDiscount('');
       setNote('');
       setPaid('');
+      setTransferPaid('');
       setMobileCartOpen(false);
       toast.success(`บันทึกบิล #${created.receipt_no} แล้ว`);
       onRefresh();
@@ -234,7 +346,12 @@ export function PosPage({
     discVal,
     subtotal,
     payment,
+    showQr,
+    rawTransfer,
+    mixedValid,
     paidNum,
+    cashInputNum,
+    transferNum,
     total,
     note,
     staff,
@@ -258,7 +375,7 @@ export function PosPage({
       }
       if (e.key === 'F4') {
         e.preventDefault();
-        setPayment((p) => (p === 'CASH' ? 'TRANSFER' : 'CASH'));
+        setPayment((p) => (p === 'CASH' ? 'TRANSFER' : p === 'TRANSFER' ? 'MIXED' : 'CASH'));
         return;
       }
       if (e.key === 'F8') {
@@ -480,12 +597,12 @@ export function PosPage({
         </div>
 
         {/* Payment Method Segmented Toggle */}
-        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
+        <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
           <button
             type="button"
             onClick={() => setPayment('CASH')}
             className={cn(
-              'flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg text-sm font-semibold transition-all',
+              'flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg text-xs font-semibold transition-all sm:text-sm',
               payment === 'CASH'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-500 hover:text-slate-900'
@@ -498,16 +615,96 @@ export function PosPage({
             type="button"
             onClick={() => setPayment('TRANSFER')}
             className={cn(
-              'flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg text-sm font-semibold transition-all',
+              'flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg text-xs font-semibold transition-all sm:text-sm',
               payment === 'TRANSFER'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-500 hover:text-slate-900'
             )}
           >
             <QrCode className="h-4 w-4 text-blue-600" />
-            โอนเงิน / QR
+            โอน / QR
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPayment('MIXED');
+              setPaid('');
+            }}
+            className={cn(
+              'flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg text-xs font-semibold transition-all sm:text-sm',
+              payment === 'MIXED'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-500 hover:text-slate-900'
+            )}
+          >
+            <ArrowLeftRight className="h-4 w-4 text-violet-600" />
+            ผสม
           </button>
         </div>
+
+        {/* Mixed Payment (Cash + Transfer) */}
+        {payment === 'MIXED' && (
+          <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="grid gap-1 text-[11px] font-semibold text-emerald-700">
+                <span className="inline-flex items-center gap-1">
+                  <Banknote className="h-3.5 w-3.5 text-emerald-600" />
+                  รับเงินสด (฿)
+                </span>
+                <Input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  step="0.01"
+                  value={paid}
+                  onChange={(e) => setPaid(e.target.value)}
+                  placeholder={rawTransfer !== null && cashNeeded > 0 ? `พอดี ${money(cashNeeded)}` : 'เช่น 20'}
+                  className="h-9 bg-white text-sm font-bold tabular-nums"
+                />
+              </label>
+              <label className="grid gap-1 text-[11px] font-semibold text-blue-700">
+                <span className="inline-flex items-center gap-1">
+                  <QrCode className="h-3.5 w-3.5 text-blue-600" />
+                  รับเงินโอน (฿)
+                </span>
+                <Input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  step="0.01"
+                  value={transferPaid}
+                  onChange={(e) => setTransferPaid(e.target.value)}
+                  placeholder={rawCash !== null && transferNum > 0 ? `พอดี ${money(transferNum)}` : 'เช่น 20'}
+                  className="h-9 bg-white text-sm font-bold tabular-nums"
+                />
+              </label>
+            </div>
+            {total > 0 && (
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-600">
+                  รวม{' '}
+                  <b className="tabular-nums text-slate-900">
+                    {money(r2((rawCash ?? 0) + (rawTransfer ?? 0)))}
+                  </b>{' '}
+                  / {money(total)} ฿
+                </span>
+                {mixedValid ? (
+                  <span className="rounded bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
+                    ครบยอดพอดี
+                  </span>
+                ) : r2((rawCash ?? 0) + (rawTransfer ?? 0)) < total ? (
+                  <span className="font-semibold text-red-600">
+                    ขาดอีก {money(r2(total - ((rawCash ?? 0) + (rawTransfer ?? 0))))} ฿
+                  </span>
+                ) : (
+                  <span className="font-semibold text-red-600">
+                    เกิน {money(r2((rawCash ?? 0) + (rawTransfer ?? 0) - total))} ฿
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Cash Input + Quick Cash Chips */}
         {payment === 'CASH' && (
@@ -555,8 +752,45 @@ export function PosPage({
           </div>
         )}
 
+        {/* Transfer Amount Input (when QR is disabled) */}
+        {payment === 'TRANSFER' && !showQr && (
+          <div className="space-y-1.5 rounded-xl border border-blue-200/80 bg-blue-50/50 p-2.5">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  step="0.01"
+                  value={transferPaid}
+                  onChange={(e) => setTransferPaid(e.target.value)}
+                  placeholder={total > 0 ? `ยอดโอน (พอดี ${money(total)} ฿)` : 'ยอดโอน (฿)'}
+                  className="h-10 bg-white text-base font-bold tabular-nums"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setTransferPaid(total > 0 ? String(total) : '')}
+                className="h-10 shrink-0 cursor-pointer rounded-lg border border-blue-200 bg-white px-3 text-xs font-semibold text-blue-700 hover:bg-blue-50 active:scale-95"
+              >
+                พอดี
+              </button>
+            </div>
+            {rawTransfer !== null && total > 0 && rawTransfer + 0.001 < total && (
+              <div className="text-xs font-semibold text-red-600">
+                ยอดโอนขาดอีก {money(r2(total - rawTransfer))} ฿
+              </div>
+            )}
+            {rawTransfer !== null && total > 0 && rawTransfer > total + 0.001 && (
+              <div className="text-xs font-semibold text-emerald-700">
+                โอนเกิน {money(r2(rawTransfer - total))} ฿
+              </div>
+            )}
+          </div>
+        )}
+
         {/* PromptPay QR Strip */}
-        {payment === 'TRANSFER' && total > 0 && (
+        {showQr && (payment === 'TRANSFER' || payment === 'MIXED') && qrAmount > 0 && (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5">
             {qrUrl ? (
               <div className="flex items-center gap-3">
@@ -570,7 +804,7 @@ export function PosPage({
                 </button>
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-semibold text-emerald-800">
-                    พร้อมเพย์ล็อกยอด {money(total)} ฿
+                    พร้อมเพย์ล็อกยอด {money(qrAmount)} ฿
                   </div>
                   <div className="truncate font-mono text-[11px] text-slate-600">
                     {formatPromptPayId(settings.promptpay_id)}
@@ -598,7 +832,7 @@ export function PosPage({
         {/* Checkout CTA */}
         <Button
           className="h-12 w-full rounded-xl bg-emerald-600 text-base font-bold text-white shadow-sm hover:bg-emerald-700 active:scale-[0.99]"
-          disabled={!cartLines.length || busy || readOnly}
+          disabled={!cartLines.length || busy || readOnly || (payment === 'MIXED' && !mixedValid)}
           onClick={handleCheckout}
         >
           {busy
@@ -611,7 +845,14 @@ export function PosPage({
         {/* Auto-print + Last Sale Reprint */}
         <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
           <label className="inline-flex cursor-pointer items-center gap-1.5">
-            <Checkbox checked={autoPrint} onCheckedChange={(v) => setAutoPrint(Boolean(v))} />
+            <Checkbox
+              checked={autoPrint}
+              onCheckedChange={(v) => {
+                const next = Boolean(v);
+                setAutoPrint(next);
+                api.saveSettings({ auto_print: next ? '1' : '0' }).catch(() => {});
+              }}
+            />
             <span>พิมพ์สลิปอัตโนมัติ</span>
           </label>
           {lastSale && (
@@ -716,14 +957,56 @@ export function PosPage({
           </div>
         </div>
 
+        {/* Category Tabs */}
+        {categories.length > 0 && (
+          <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto pb-0.5">
+            <button
+              type="button"
+              onClick={() => setCategoryFilter('ALL')}
+              className={cn(
+                'shrink-0 cursor-pointer rounded-full px-3 py-1.5 text-xs font-semibold transition-colors',
+                effectiveCategory === 'ALL'
+                  ? 'bg-emerald-600 text-white shadow-2xs'
+                  : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+              )}
+            >
+              ทั้งหมด ({activeCount})
+            </button>
+            {categories.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategoryFilter(cat)}
+                className={cn(
+                  'shrink-0 cursor-pointer rounded-full px-3 py-1.5 text-xs font-semibold transition-colors',
+                  effectiveCategory === cat
+                    ? 'bg-emerald-600 text-white shadow-2xs'
+                    : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                )}
+              >
+                {cat} ({categoryCounts.get(cat) || 0})
+              </button>
+            ))}
+            {hasUncategorized && (
+              <button
+                type="button"
+                onClick={() => setCategoryFilter('__NONE__')}
+                className={cn(
+                  'shrink-0 cursor-pointer rounded-full px-3 py-1.5 text-xs font-semibold transition-colors',
+                  effectiveCategory === '__NONE__'
+                    ? 'bg-emerald-600 text-white shadow-2xs'
+                    : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                )}
+              >
+                อื่นๆ
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Product Grid */}
-        <div
-          className={cn(
-            'grid min-h-0 flex-1 auto-rows-max grid-cols-2 gap-2.5 overflow-y-auto pr-0.5 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5',
-            cartLines.length > 0 && 'pb-20 lg:pb-0'
-          )}
-        >
-          {activeProducts.map((p) => {
+        {(() => {
+          const renderCard = (p: Product) => {
             const inCart = cart[p.id] || 0;
             const out = p.stock_qty <= 0;
             const low = !out && p.min_qty > 0 && p.stock_qty <= p.min_qty;
@@ -749,7 +1032,7 @@ export function PosPage({
               >
                 {inCart > 0 && (
                   <div
-                    className="absolute right-2 top-2 flex items-center gap-1"
+                    className="absolute right-2 top-2 z-10 flex items-center gap-1"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <button
@@ -766,7 +1049,16 @@ export function PosPage({
                   </div>
                 )}
 
-                <div className={cn(inCart > 0 && 'pr-14')}>
+                {p.image && (
+                  <img
+                    src={p.image}
+                    alt={p.name}
+                    loading="lazy"
+                    className="mb-2 h-24 w-full rounded-xl bg-slate-50 object-cover"
+                  />
+                )}
+
+                <div className={cn(inCart > 0 && !p.image && 'pr-14')}>
                   <div className="line-clamp-2 text-[15px] font-semibold leading-snug text-slate-900">
                     {p.name}
                   </div>
@@ -793,14 +1085,56 @@ export function PosPage({
                 </div>
               </div>
             );
-          })}
+          };
 
-          {!activeProducts.length && (
-            <div className="col-span-full py-16 text-center text-sm text-slate-400">
-              ไม่พบสินค้า — ไปที่เมนู &quot;สินค้า&quot; เพื่อเพิ่มรายการ
+          if (groupedByCategory) {
+            return (
+              <div
+                className={cn(
+                  'min-h-0 flex-1 space-y-4 overflow-y-auto pr-0.5',
+                  cartLines.length > 0 && 'pb-20 lg:pb-0'
+                )}
+              >
+                {groupedByCategory.map((group) => (
+                  <section key={group.name} className="space-y-2">
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <span className="text-xs font-bold text-slate-700">{group.name}</span>
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-500">
+                        {group.items.length}
+                      </span>
+                      <div className="h-px flex-1 bg-slate-200" />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+                      {group.items.map(renderCard)}
+                    </div>
+                  </section>
+                ))}
+                {!groupedByCategory.length && (
+                  <div className="py-16 text-center text-sm text-slate-400">
+                    ไม่พบสินค้า — ไปที่เมนู &quot;สินค้า&quot; เพื่อเพิ่มรายการ
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          return (
+            <div
+              className={cn(
+                'grid min-h-0 flex-1 auto-rows-max grid-cols-2 gap-2.5 overflow-y-auto pr-0.5 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5',
+                cartLines.length > 0 && 'pb-20 lg:pb-0'
+              )}
+            >
+              {activeProducts.map(renderCard)}
+
+              {!activeProducts.length && (
+                <div className="col-span-full py-16 text-center text-sm text-slate-400">
+                  ไม่พบสินค้า — ไปที่เมนู &quot;สินค้า&quot; เพื่อเพิ่มรายการ
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          );
+        })()}
 
         {/* Desktop Keyboard Shortcuts Bar */}
         <div className="hidden shrink-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-slate-200/80 bg-white px-3 py-1.5 text-[11px] text-slate-500 lg:flex">
@@ -917,7 +1251,7 @@ export function PosPage({
                   พร้อมเพย์: {formatPromptPayId(settings.promptpay_id)}
                 </div>
                 <div className="mt-1.5 text-2xl font-extrabold tabular-nums text-[#0D3B66]">
-                  {money(total)} ฿
+                  {money(qrAmount)} ฿
                 </div>
               </div>
 
@@ -933,7 +1267,7 @@ export function PosPage({
                 </Button>
                 <Button
                   className="flex-1 bg-emerald-600 hover:bg-emerald-700"
-                  disabled={busy || readOnly}
+                  disabled={busy || readOnly || (payment === 'MIXED' && !mixedValid)}
                   onClick={() => {
                     setQrOpen(false);
                     handleCheckout();

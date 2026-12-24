@@ -13,6 +13,7 @@ import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { api } from '@/lib/api';
@@ -266,6 +267,18 @@ export function SettingsPage({
                 className="font-mono"
               />
             </label>
+            <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:col-span-2">
+              <Checkbox
+                checked={form.show_qr !== '0'}
+                onCheckedChange={(v) => setForm({ ...form, show_qr: v ? '1' : '0' })}
+              />
+              <div className="text-xs">
+                <div className="font-semibold text-slate-800">แสดง QR Code พร้อมเพย์หน้าขาย</div>
+                <div className="text-slate-500">
+                  ปิดได้หากร้านมีป้าย QR Code แปะไว้หน้าร้านอยู่แล้ว
+                </div>
+              </div>
+            </label>
             <label className="grid gap-1 text-xs font-medium text-slate-600 sm:col-span-2">
               ข้อความท้ายใบเสร็จ
               <Input
@@ -351,6 +364,20 @@ export function SettingsPage({
                 <option value="58">58mm</option>
                 <option value="80">80mm</option>
               </Select>
+            </label>
+            <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:col-span-2">
+              <Checkbox
+                checked={form.auto_print !== '0'}
+                onCheckedChange={(v) => setForm({ ...form, auto_print: v ? '1' : '0' })}
+              />
+              <div className="text-xs">
+                <div className="font-semibold text-slate-800">
+                  พิมพ์สลิปอัตโนมัติหลังชำระเงิน (เฉพาะเครื่องนี้)
+                </div>
+                <div className="text-slate-500">
+                  ปิดได้หากเครื่องนี้ไม่ได้เชื่อมต่อเครื่องพิมพ์ใบเสร็จ
+                </div>
+              </div>
             </label>
             <label className="grid gap-1 text-xs font-medium text-slate-600 sm:col-span-2">
               รายชื่อพนักงาน (1 บรรทัดต่อ 1 คน)

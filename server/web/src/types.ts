@@ -93,7 +93,9 @@ export interface Sale {
   note: string | null;
   paid: number;
   change: number;
-  payment: 'CASH' | 'TRANSFER' | string;
+  payment: 'CASH' | 'TRANSFER' | 'MIXED' | string;
+  cash_amount?: number;
+  transfer_amount?: number;
   status: 'PAID' | 'VOID' | string;
   void_reason: string | null;
   voided_at: string | null;

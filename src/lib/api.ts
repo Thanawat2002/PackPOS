@@ -36,8 +36,10 @@ export const api = {
 
   createSale: (sale: {
     items: { product_id: string; qty: number }[];
-    payment: 'CASH' | 'TRANSFER';
+    payment: 'CASH' | 'TRANSFER' | 'MIXED';
     paid: number;
+    cash_amount?: number;
+    transfer_amount?: number;
     discount: number;
     note: string;
     staff: string;
@@ -55,6 +57,14 @@ export const api = {
   saveSettings: (settings: Partial<SettingsMap>) => invoke<void>('save_settings', { settings }),
   listStaff: () => invoke<string[]>('list_staff'),
   saveStaff: (names: string[]) => invoke<string[]>('save_staff', { names }),
+
+  listCategories: () => invoke<string[]>('list_categories'),
+  saveCategories: (names: string[]) => invoke<string[]>('save_categories', { names }),
+  renameCategory: (oldName: string, newName: string) =>
+    invoke<string[]>('rename_category', { oldName, newName }),
+  deleteCategory: (name: string) => invoke<string[]>('delete_category', { name }),
+  setCategoryProducts: (category: string, productIds: string[]) =>
+    invoke<void>('set_category_products', { category, productIds }),
 
   getActiveShift: () => invoke<Shift | null>('get_active_shift'),
   openShift: (input: { staff: string; opening_cash?: number; note?: string }) =>

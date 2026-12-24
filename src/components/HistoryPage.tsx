@@ -128,7 +128,11 @@ export function HistoryPage({
           s.items_text || '',
           s.discount || 0,
           s.total,
-          s.payment === 'TRANSFER' ? 'โอนเงิน' : 'เงินสด',
+          s.payment === 'MIXED'
+            ? `ผสม (สด ${money(s.cash_amount || 0)} / โอน ${money(s.transfer_amount || 0)})`
+            : s.payment === 'TRANSFER'
+              ? 'โอนเงิน'
+              : 'เงินสด',
           s.staff,
           s.note || '',
           s.status === 'VOID' ? 'ยกเลิก' : 'ชำระแล้ว',
@@ -268,7 +272,12 @@ export function HistoryPage({
               <div className="min-w-0">
                 <div className="font-mono text-sm font-bold text-slate-900">#{s.receipt_no}</div>
                 <div className="text-xs text-slate-400">
-                  {s.created_at.slice(0, 16)} · {s.payment === 'TRANSFER' ? 'โอนเงิน' : 'เงินสด'}
+                  {s.created_at.slice(0, 16)} ·{' '}
+                  {s.payment === 'MIXED'
+                    ? `ผสม (สด ${money(s.cash_amount || 0)} / โอน ${money(s.transfer_amount || 0)})`
+                    : s.payment === 'TRANSFER'
+                      ? 'โอนเงิน'
+                      : 'เงินสด'}
                 </div>
               </div>
               <Badge variant={s.status === 'VOID' ? 'void' : 'ok'}>
@@ -340,7 +349,20 @@ export function HistoryPage({
                     <TableCell className="max-w-[260px] truncate text-muted-foreground">
                       {s.items_text || '-'}
                     </TableCell>
-                    <TableCell>{s.payment === 'TRANSFER' ? 'โอน' : 'เงินสด'}</TableCell>
+                    <TableCell>
+                      {s.payment === 'MIXED' ? (
+                        <span title={`สด ${money(s.cash_amount || 0)} / โอน ${money(s.transfer_amount || 0)}`}>
+                          ผสม{' '}
+                          <span className="text-xs text-muted-foreground">
+                            ({money(s.cash_amount || 0)}+{money(s.transfer_amount || 0)})
+                          </span>
+                        </span>
+                      ) : s.payment === 'TRANSFER' ? (
+                        'โอน'
+                      ) : (
+                        'เงินสด'
+                      )}
+                    </TableCell>
                     <TableCell className="text-right font-semibold tabular-nums">
                       {money(s.total)}
                     </TableCell>

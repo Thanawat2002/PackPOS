@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 9;
 
 const SCHEMA_V4: &str = r#"
   CREATE TABLE IF NOT EXISTS products (
@@ -22,6 +22,8 @@ const SCHEMA_V4: &str = r#"
     active INTEGER NOT NULL DEFAULT 1,
     stock_qty INTEGER NOT NULL DEFAULT 0,
     barcode TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',
+    image TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS sales (
@@ -34,6 +36,8 @@ const SCHEMA_V4: &str = r#"
     paid REAL NOT NULL,
     change REAL NOT NULL,
     payment TEXT NOT NULL,
+    cash_amount REAL NOT NULL DEFAULT 0,
+    transfer_amount REAL NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'PAID',
     void_reason TEXT NOT NULL DEFAULT '',
     voided_at TEXT,
@@ -122,9 +126,14 @@ const SHOP_DEFAULTS: &[(&str, &str)] = &[
     ("qr_image", ""),
     ("qr_label", ""),
     ("promptpay_id", ""),
+    ("show_qr", "1"),
 ];
 
-const LOCAL_DEFAULTS: &[(&str, &str)] = &[("printer", ""), ("paper_width", "58")];
+const LOCAL_DEFAULTS: &[(&str, &str)] = &[
+    ("printer", ""),
+    ("paper_width", "58"),
+    ("auto_print", "1"),
+];
 
 pub const SYNC_TABLE_NAMES: &[&str] = &[
     "products",
@@ -163,6 +172,8 @@ pub struct Product {
     pub active: i64,
     pub stock_qty: i64,
     pub barcode: String,
+    pub category: String,
+    pub image: String,
     pub updated_at: String,
 }
 
@@ -176,6 +187,8 @@ pub struct SaveProductInput {
     pub min_qty: Option<i64>,
     pub sort_order: Option<i64>,
     pub barcode: Option<String>,
+    pub category: Option<String>,
+    pub image: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,6 +255,8 @@ pub struct Sale {
     pub paid: f64,
     pub change: f64,
     pub payment: String,
+    pub cash_amount: f64,
+    pub transfer_amount: f64,
     pub status: String,
     pub void_reason: String,
     pub voided_at: Option<String>,
@@ -265,6 +280,8 @@ pub struct CreateSaleInput {
     pub items: Vec<CreateSaleItemInput>,
     pub payment: Option<String>,
     pub paid: Option<f64>,
+    pub cash_amount: Option<f64>,
+    pub transfer_amount: Option<f64>,
     pub discount: Option<f64>,
     pub note: Option<String>,
     pub staff: Option<String>,
@@ -498,6 +515,71 @@ impl Db {
                     )
                     .map_err(|e| e.to_string())?;
             }
+            if version < 7 {
+                let mut stmt = self
+                    .conn
+                    .prepare("PRAGMA table_info(products)")
+                    .map_err(|e| e.to_string())?;
+                let cols: Vec<String> = stmt
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .map_err(|e| e.to_string())?
+                    .filter_map(Result::ok)
+                    .collect();
+                if !cols.iter().any(|c| c == "category") {
+                    self.conn
+                        .execute(
+                            "ALTER TABLE products ADD COLUMN category TEXT NOT NULL DEFAULT ''",
+                            [],
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            if version < 8 {
+                let mut stmt = self
+                    .conn
+                    .prepare("PRAGMA table_info(sales)")
+                    .map_err(|e| e.to_string())?;
+                let cols: Vec<String> = stmt
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .map_err(|e| e.to_string())?
+                    .filter_map(Result::ok)
+                    .collect();
+                if !cols.iter().any(|c| c == "cash_amount") {
+                    self.conn
+                        .execute(
+                            "ALTER TABLE sales ADD COLUMN cash_amount REAL NOT NULL DEFAULT 0",
+                            [],
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+                if !cols.iter().any(|c| c == "transfer_amount") {
+                    self.conn
+                        .execute(
+                            "ALTER TABLE sales ADD COLUMN transfer_amount REAL NOT NULL DEFAULT 0",
+                            [],
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            if version < 9 {
+                let mut stmt = self
+                    .conn
+                    .prepare("PRAGMA table_info(products)")
+                    .map_err(|e| e.to_string())?;
+                let cols: Vec<String> = stmt
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .map_err(|e| e.to_string())?
+                    .filter_map(Result::ok)
+                    .collect();
+                if !cols.iter().any(|c| c == "image") {
+                    self.conn
+                        .execute(
+                            "ALTER TABLE products ADD COLUMN image TEXT NOT NULL DEFAULT ''",
+                            [],
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+            }
         }
         let _ = self
             .conn
@@ -588,9 +670,9 @@ impl Db {
     // ---------- products ----------
     pub fn list_products(&self, include_inactive: bool) -> Result<Vec<Product>, String> {
         let sql = if include_inactive {
-            "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,updated_at FROM products WHERE active >= 0 ORDER BY name, size"
+            "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,category,image,updated_at FROM products WHERE active >= 0 ORDER BY name, size"
         } else {
-            "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,updated_at FROM products WHERE active = 1 ORDER BY name, size"
+            "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,category,image,updated_at FROM products WHERE active = 1 ORDER BY name, size"
         };
         let mut stmt = self.conn.prepare(sql).map_err(|e| e.to_string())?;
         let rows = stmt
@@ -606,7 +688,9 @@ impl Db {
                     active: r.get(7)?,
                     stock_qty: r.get(8)?,
                     barcode: r.get(9)?,
-                    updated_at: r.get(10)?,
+                    category: r.get(10)?,
+                    image: r.get(11)?,
+                    updated_at: r.get(12)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -624,23 +708,25 @@ impl Db {
         }
         let id = p.id.filter(|s| !s.is_empty()).unwrap_or_else(new_uuid);
         let size = p.size.unwrap_or_default().trim().to_string();
-        let unit_raw = p.unit.unwrap_or_else(|| "ใบ".to_string());
+        let unit_raw = p.unit.unwrap_or_else(|| "ชิ้น".to_string());
         let unit = if unit_raw.trim().is_empty() {
-            "ใบ".to_string()
+            "ชิ้น".to_string()
         } else {
             unit_raw.trim().to_string()
         };
         let min_qty = p.min_qty.unwrap_or(0).max(0);
         let sort_order = p.sort_order.unwrap_or(0);
         let barcode = p.barcode.unwrap_or_default().trim().to_string();
+        let category = p.category.unwrap_or_default().trim().to_string();
+        let image = p.image.unwrap_or_default().trim().to_string();
         let updated_at = now_iso();
 
         self.conn
             .execute(
-                "INSERT INTO products (id,name,size,unit,price,min_qty,sort_order,barcode,updated_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
-                 ON CONFLICT(id) DO UPDATE SET name=?2, size=?3, unit=?4, price=?5, min_qty=?6, sort_order=?7, barcode=?8, updated_at=?9",
-                params![id, name, size, unit, price, min_qty, sort_order, barcode, updated_at],
+                "INSERT INTO products (id,name,size,unit,price,min_qty,sort_order,barcode,category,image,updated_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+                 ON CONFLICT(id) DO UPDATE SET name=?2, size=?3, unit=?4, price=?5, min_qty=?6, sort_order=?7, barcode=?8, category=?9, image=?10, updated_at=?11",
+                params![id, name, size, unit, price, min_qty, sort_order, barcode, category, image, updated_at],
             )
             .map_err(|e| e.to_string())?;
         self.enqueue("products", &id)?;
@@ -885,7 +971,7 @@ impl Db {
             let p: Product = self
                 .conn
                 .query_row(
-                    "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,updated_at FROM products WHERE id = ?1",
+                    "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,category,image,updated_at FROM products WHERE id = ?1",
                     [&pid],
                     |r| {
                         Ok(Product {
@@ -899,7 +985,9 @@ impl Db {
                             active: r.get(7)?,
                             stock_qty: r.get(8)?,
                             barcode: r.get(9)?,
-                            updated_at: r.get(10)?,
+                            category: r.get(10)?,
+                            image: r.get(11)?,
+                            updated_at: r.get(12)?,
                         })
                     },
                 )
@@ -936,19 +1024,33 @@ impl Db {
             after_discount
         };
 
-        let payment = if s.payment.as_deref() == Some("TRANSFER") {
-            "TRANSFER"
-        } else {
-            "CASH"
+        let payment = match s.payment.as_deref() {
+            Some("TRANSFER") => "TRANSFER",
+            Some("MIXED") => "MIXED",
+            _ => "CASH",
         };
-        let paid = if payment == "CASH" {
-            r2(s.paid.unwrap_or(0.0))
+        let (paid, change, cash_amount, transfer_amount) = if payment == "TRANSFER" {
+            (total, 0.0, 0.0, total)
+        } else if payment == "MIXED" {
+            let transfer_amt = r2(s.transfer_amount.unwrap_or(0.0).max(0.0));
+            if !transfer_amt.is_finite() || transfer_amt <= 0.0 || transfer_amt >= total {
+                return Err("กรุณาระบุยอดโอนให้มากกว่า 0 และน้อยกว่ายอดรวมสุทธิ".to_string());
+            }
+            let cash_needed = r2(total - transfer_amt);
+            let cash_tendered = r2(s.cash_amount.or(s.paid).unwrap_or(cash_needed));
+            if !cash_tendered.is_finite() || cash_tendered + 0.001 < cash_needed {
+                return Err("รับเงินสดไม่พอสำหรับยอดที่เหลือ".to_string());
+            }
+            let total_paid = r2(cash_tendered + transfer_amt);
+            let chg = r2((total_paid - total).max(0.0));
+            (total_paid, chg, cash_needed, transfer_amt)
         } else {
-            total
+            let p_val = r2(s.paid.unwrap_or(0.0));
+            if !p_val.is_finite() || p_val + 0.001 < total {
+                return Err("รับเงินไม่พอ".to_string());
+            }
+            (p_val, r2((p_val - total).max(0.0)), total, 0.0)
         };
-        if payment == "CASH" && (!paid.is_finite() || paid < total) {
-            return Err("รับเงินไม่พอ".to_string());
-        }
 
         let sale_id = new_uuid();
         let sid = self.shop_id();
@@ -964,7 +1066,6 @@ impl Db {
             .unwrap_or(None)
             .unwrap_or_default();
         let receipt_no = self.next_no("sales", "R")?;
-        let change = r2(paid - total);
         let note = s.note.unwrap_or_default().trim().to_string();
         let staff = s.staff.unwrap_or_default().trim().to_string();
         let created_at = now_local();
@@ -972,11 +1073,24 @@ impl Db {
 
         self.conn
             .execute(
-                "INSERT INTO sales (id,shop_id,receipt_no,total,discount,note,paid,change,payment,staff,shift_id,created_at,updated_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+                "INSERT INTO sales (id,shop_id,receipt_no,total,discount,note,paid,change,payment,cash_amount,transfer_amount,staff,shift_id,created_at,updated_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
                 params![
-                    sale_id, sid, receipt_no, total, discount, note, paid, change, payment, staff,
-                    shift_id, created_at, updated_at
+                    sale_id,
+                    sid,
+                    receipt_no,
+                    total,
+                    discount,
+                    note,
+                    paid,
+                    change,
+                    payment,
+                    cash_amount,
+                    transfer_amount,
+                    staff,
+                    shift_id,
+                    created_at,
+                    updated_at
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -1075,7 +1189,7 @@ impl Db {
         let sale = self
             .conn
             .query_row(
-                "SELECT id,shop_id,receipt_no,total,discount,note,paid,change,payment,status,void_reason,voided_at,staff,created_at,updated_at
+                "SELECT id,shop_id,receipt_no,total,discount,note,paid,change,payment,cash_amount,transfer_amount,status,void_reason,voided_at,staff,created_at,updated_at
                  FROM sales WHERE id = ?1",
                 [id],
                 |r| {
@@ -1089,12 +1203,14 @@ impl Db {
                         paid: r.get(6)?,
                         change: r.get(7)?,
                         payment: r.get(8)?,
-                        status: r.get(9)?,
-                        void_reason: r.get(10)?,
-                        voided_at: r.get(11)?,
-                        staff: r.get(12)?,
-                        created_at: r.get(13)?,
-                        updated_at: r.get(14)?,
+                        cash_amount: r.get(9)?,
+                        transfer_amount: r.get(10)?,
+                        status: r.get(11)?,
+                        void_reason: r.get(12)?,
+                        voided_at: r.get(13)?,
+                        staff: r.get(14)?,
+                        created_at: r.get(15)?,
+                        updated_at: r.get(16)?,
                         items: None,
                         items_text: None,
                     })
@@ -1170,7 +1286,7 @@ impl Db {
     pub fn list_sales(&self, f: &SalesFilter) -> Result<Vec<Sale>, String> {
         let (w_sql, binds) = self.sales_where(f);
         let sql = format!(
-            "SELECT s.id,s.shop_id,s.receipt_no,s.total,s.discount,s.note,s.paid,s.change,s.payment,s.status,s.void_reason,s.voided_at,s.staff,s.created_at,s.updated_at,
+            "SELECT s.id,s.shop_id,s.receipt_no,s.total,s.discount,s.note,s.paid,s.change,s.payment,s.cash_amount,s.transfer_amount,s.status,s.void_reason,s.voided_at,s.staff,s.created_at,s.updated_at,
              (SELECT group_concat(TRIM(name || ' ' || size) || ' x' || qty, ', ') FROM sale_items WHERE sale_id = s.id) AS items_text
              FROM sales s {w_sql} ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1000"
         );
@@ -1189,14 +1305,16 @@ impl Db {
                     paid: r.get(6)?,
                     change: r.get(7)?,
                     payment: r.get(8)?,
-                    status: r.get(9)?,
-                    void_reason: r.get(10)?,
-                    voided_at: r.get(11)?,
-                    staff: r.get(12)?,
-                    created_at: r.get(13)?,
-                    updated_at: r.get(14)?,
+                    cash_amount: r.get(9)?,
+                    transfer_amount: r.get(10)?,
+                    status: r.get(11)?,
+                    void_reason: r.get(12)?,
+                    voided_at: r.get(13)?,
+                    staff: r.get(14)?,
+                    created_at: r.get(15)?,
+                    updated_at: r.get(16)?,
                     items: None,
-                    items_text: r.get(15)?,
+                    items_text: r.get(17)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -1210,8 +1328,8 @@ impl Db {
               COALESCE(SUM(status='PAID'), 0),
               COALESCE(SUM(CASE WHEN status='PAID' THEN total END), 0),
               COALESCE(SUM(CASE WHEN status='PAID' THEN discount END), 0),
-              COALESCE(SUM(CASE WHEN status='PAID' AND payment='CASH' THEN total END), 0),
-              COALESCE(SUM(CASE WHEN status='PAID' AND payment='TRANSFER' THEN total END), 0),
+              COALESCE(SUM(CASE WHEN status='PAID' AND payment='MIXED' THEN cash_amount WHEN status='PAID' AND payment='CASH' THEN total END), 0),
+              COALESCE(SUM(CASE WHEN status='PAID' AND payment='MIXED' THEN transfer_amount WHEN status='PAID' AND payment='TRANSFER' THEN total END), 0),
               COALESCE(SUM(status='VOID'), 0)
              FROM sales {w_sql}"
         );
@@ -1350,13 +1468,177 @@ impl Db {
         Ok(clean)
     }
 
+    pub fn list_categories(&self) -> Vec<String> {
+        let raw = self
+            .get_shop_setting("categories")
+            .unwrap_or_else(|| "[]".to_string());
+        let mut list: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+        // รวมหมวดหมู่ที่ผูกอยู่กับสินค้าเดิมด้วย (ไม่ซ้ำ)
+        if let Ok(mut stmt) = self
+            .conn
+            .prepare("SELECT DISTINCT category FROM products WHERE active >= 0 AND TRIM(category) != '' ORDER BY category")
+        {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for cat in rows.filter_map(Result::ok) {
+                    let t = cat.trim().to_string();
+                    if !t.is_empty() && !list.contains(&t) {
+                        list.push(t);
+                    }
+                }
+            }
+        }
+        list
+    }
+
+    pub fn save_categories(&self, names: Vec<String>) -> Result<Vec<String>, String> {
+        let mut clean = Vec::new();
+        for n in names {
+            let t = n.trim().to_string();
+            if !t.is_empty() && !clean.contains(&t) {
+                clean.push(t);
+            }
+        }
+        let json_str = serde_json::to_string(&clean).map_err(|e| e.to_string())?;
+        self.set_shop_setting("categories", &json_str)?;
+        Ok(clean)
+    }
+
+    pub fn rename_category(&self, old_name: &str, new_name: &str) -> Result<Vec<String>, String> {
+        let old_t = old_name.trim();
+        let new_t = new_name.trim();
+        if old_t.is_empty() || new_t.is_empty() {
+            return Err("กรุณาใส่ชื่อหมวดหมู่".to_string());
+        }
+        let mut list = self.list_categories();
+        for item in &mut list {
+            if item == old_t {
+                *item = new_t.to_string();
+            }
+        }
+        let updated_at = now_iso();
+        let mut ids = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id FROM products WHERE TRIM(category) = ?1")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([old_t], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            for id in rows.filter_map(Result::ok) {
+                ids.push(id);
+            }
+        }
+        if !ids.is_empty() {
+            self.conn
+                .execute(
+                    "UPDATE products SET category = ?1, updated_at = ?2 WHERE TRIM(category) = ?3",
+                    params![new_t, updated_at, old_t],
+                )
+                .map_err(|e| e.to_string())?;
+            for id in ids {
+                self.enqueue("products", &id)?;
+            }
+        }
+        self.save_categories(list)
+    }
+
+    pub fn delete_category(&self, name: &str) -> Result<Vec<String>, String> {
+        let target = name.trim();
+        if target.is_empty() {
+            return Err("ไม่พบชื่อหมวดหมู่".to_string());
+        }
+        let list: Vec<String> = self
+            .list_categories()
+            .into_iter()
+            .filter(|c| c != target)
+            .collect();
+        let updated_at = now_iso();
+        let mut ids = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id FROM products WHERE TRIM(category) = ?1")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([target], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            for id in rows.filter_map(Result::ok) {
+                ids.push(id);
+            }
+        }
+        if !ids.is_empty() {
+            self.conn
+                .execute(
+                    "UPDATE products SET category = '', updated_at = ?1 WHERE TRIM(category) = ?2",
+                    params![updated_at, target],
+                )
+                .map_err(|e| e.to_string())?;
+            for id in ids {
+                self.enqueue("products", &id)?;
+            }
+        }
+        self.save_categories(list)
+    }
+
+    pub fn set_category_products(
+        &self,
+        category: &str,
+        product_ids: Vec<String>,
+    ) -> Result<(), String> {
+        let cat = category.trim();
+        if cat.is_empty() {
+            return Err("ไม่พบชื่อหมวดหมู่".to_string());
+        }
+        let target_set: std::collections::HashSet<String> = product_ids.into_iter().collect();
+        let updated_at = now_iso();
+        let mut to_clear: Vec<String> = Vec::new();
+        let mut to_assign: Vec<String> = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, TRIM(category) FROM products WHERE active >= 0")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?;
+            for (id, cur_cat) in rows.filter_map(Result::ok) {
+                let want = target_set.contains(&id);
+                if want && cur_cat != cat {
+                    to_assign.push(id);
+                } else if !want && cur_cat == cat {
+                    to_clear.push(id);
+                }
+            }
+        }
+        for id in &to_assign {
+            self.conn
+                .execute(
+                    "UPDATE products SET category = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![cat, updated_at, id],
+                )
+                .map_err(|e| e.to_string())?;
+            self.enqueue("products", id)?;
+        }
+        for id in &to_clear {
+            self.conn
+                .execute(
+                    "UPDATE products SET category = '', updated_at = ?1 WHERE id = ?2",
+                    params![updated_at, id],
+                )
+                .map_err(|e| e.to_string())?;
+            self.enqueue("products", id)?;
+        }
+        Ok(())
+    }
+
     // ---------- shifts ----------
     fn compute_shift_totals(&self, shift_id: &str) -> Result<(f64, f64, f64, f64, i64, i64), String> {
         self.conn
             .query_row(
                 "SELECT
-                   COALESCE(SUM(CASE WHEN status='PAID' AND payment='CASH' THEN total ELSE 0 END), 0),
-                   COALESCE(SUM(CASE WHEN status='PAID' AND payment='TRANSFER' THEN total ELSE 0 END), 0),
+                   COALESCE(SUM(CASE WHEN status='PAID' AND payment='MIXED' THEN cash_amount WHEN status='PAID' AND payment='CASH' THEN total ELSE 0 END), 0),
+                   COALESCE(SUM(CASE WHEN status='PAID' AND payment='MIXED' THEN transfer_amount WHEN status='PAID' AND payment='TRANSFER' THEN total ELSE 0 END), 0),
                    COALESCE(SUM(CASE WHEN status='PAID' THEN total ELSE 0 END), 0),
                    COALESCE(SUM(CASE WHEN status='PAID' THEN discount ELSE 0 END), 0),
                    COUNT(CASE WHEN status='PAID' THEN 1 END),
@@ -1767,7 +2049,7 @@ impl Db {
                 "products" => self
                     .conn
                     .query_row(
-                        "SELECT id,name,size,unit,price,sort_order,min_qty,active,barcode,updated_at FROM products WHERE id=?1",
+                        "SELECT id,name,size,unit,price,sort_order,min_qty,active,barcode,category,image,updated_at FROM products WHERE id=?1",
                         [&row_id],
                         |r| {
                             Ok(json!({
@@ -1780,7 +2062,9 @@ impl Db {
                                 "min_qty": r.get::<_, i64>(6)?,
                                 "active": r.get::<_, i64>(7)?,
                                 "barcode": r.get::<_, String>(8)?,
-                                "updated_at": r.get::<_, String>(9)?,
+                                "category": r.get::<_, String>(9)?,
+                                "image": r.get::<_, String>(10)?,
+                                "updated_at": r.get::<_, String>(11)?,
                             }))
                         },
                     )
@@ -1813,7 +2097,7 @@ impl Db {
                 "sales" => self
                     .conn
                     .query_row(
-                        "SELECT id,shop_id,receipt_no,total,discount,note,paid,change,payment,status,void_reason,voided_at,staff,shift_id,created_at,updated_at FROM sales WHERE id=?1",
+                        "SELECT id,shop_id,receipt_no,total,discount,note,paid,change,payment,cash_amount,transfer_amount,status,void_reason,voided_at,staff,shift_id,created_at,updated_at FROM sales WHERE id=?1",
                         [&row_id],
                         |r| {
                             let sid = r.get::<_, String>(1)?;
@@ -1830,13 +2114,15 @@ impl Db {
                                 "paid": r.get::<_, f64>(6)?,
                                 "change": r.get::<_, f64>(7)?,
                                 "payment": r.get::<_, String>(8)?,
-                                "status": r.get::<_, String>(9)?,
-                                "void_reason": r.get::<_, String>(10)?,
-                                "voided_at": r.get::<_, Option<String>>(11)?,
-                                "staff": r.get::<_, String>(12)?,
-                                "shift_id": r.get::<_, String>(13)?,
-                                "created_at": r.get::<_, String>(14)?,
-                                "updated_at": r.get::<_, String>(15)?,
+                                "cash_amount": r.get::<_, f64>(9)?,
+                                "transfer_amount": r.get::<_, f64>(10)?,
+                                "status": r.get::<_, String>(11)?,
+                                "void_reason": r.get::<_, String>(12)?,
+                                "voided_at": r.get::<_, Option<String>>(13)?,
+                                "staff": r.get::<_, String>(14)?,
+                                "shift_id": r.get::<_, String>(15)?,
+                                "created_at": r.get::<_, String>(16)?,
+                                "updated_at": r.get::<_, String>(17)?,
                             }))
                         },
                     )
@@ -1967,20 +2253,22 @@ impl Db {
                 any = true;
                 self.conn
                     .execute(
-                        "INSERT INTO products (id,name,size,unit,price,sort_order,min_qty,active,barcode,updated_at)
-                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
-                         ON CONFLICT(id) DO UPDATE SET name=excluded.name,size=excluded.size,unit=excluded.unit,price=excluded.price,sort_order=excluded.sort_order,min_qty=excluded.min_qty,active=excluded.active,barcode=excluded.barcode,updated_at=excluded.updated_at
+                        "INSERT INTO products (id,name,size,unit,price,sort_order,min_qty,active,barcode,category,image,updated_at)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+                         ON CONFLICT(id) DO UPDATE SET name=excluded.name,size=excluded.size,unit=excluded.unit,price=excluded.price,sort_order=excluded.sort_order,min_qty=excluded.min_qty,active=excluded.active,barcode=excluded.barcode,category=excluded.category,image=excluded.image,updated_at=excluded.updated_at
                          WHERE excluded.updated_at > products.updated_at",
                         params![
                             r["id"].as_str().unwrap_or(""),
                             r["name"].as_str().unwrap_or(""),
                             r["size"].as_str().unwrap_or(""),
-                            r["unit"].as_str().unwrap_or("ใบ"),
+                            r["unit"].as_str().unwrap_or("ชิ้น"),
                             r["price"].as_f64().unwrap_or(0.0),
                             r["sort_order"].as_i64().unwrap_or(0),
                             r["min_qty"].as_i64().unwrap_or(0),
                             r["active"].as_i64().unwrap_or(1),
                             r["barcode"].as_str().unwrap_or(""),
+                            r["category"].as_str().unwrap_or(""),
+                            r["image"].as_str().unwrap_or(""),
                             r["updated_at"].as_str().unwrap_or(""),
                         ],
                     )
@@ -2010,9 +2298,9 @@ impl Db {
                 any = true;
                 self.conn
                     .execute(
-                        "INSERT INTO sales (id,shop_id,receipt_no,total,discount,note,paid,change,payment,status,void_reason,voided_at,staff,shift_id,created_at,updated_at)
-                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
-                         ON CONFLICT(id) DO UPDATE SET shop_id=excluded.shop_id,receipt_no=excluded.receipt_no,total=excluded.total,discount=excluded.discount,note=excluded.note,paid=excluded.paid,change=excluded.change,payment=excluded.payment,status=excluded.status,void_reason=excluded.void_reason,voided_at=excluded.voided_at,staff=excluded.staff,shift_id=excluded.shift_id,created_at=excluded.created_at,updated_at=excluded.updated_at
+                        "INSERT INTO sales (id,shop_id,receipt_no,total,discount,note,paid,change,payment,cash_amount,transfer_amount,status,void_reason,voided_at,staff,shift_id,created_at,updated_at)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
+                         ON CONFLICT(id) DO UPDATE SET shop_id=excluded.shop_id,receipt_no=excluded.receipt_no,total=excluded.total,discount=excluded.discount,note=excluded.note,paid=excluded.paid,change=excluded.change,payment=excluded.payment,cash_amount=excluded.cash_amount,transfer_amount=excluded.transfer_amount,status=excluded.status,void_reason=excluded.void_reason,voided_at=excluded.voided_at,staff=excluded.staff,shift_id=excluded.shift_id,created_at=excluded.created_at,updated_at=excluded.updated_at
                          WHERE excluded.updated_at > sales.updated_at",
                         params![
                             r["id"].as_str().unwrap_or(""),
@@ -2024,6 +2312,8 @@ impl Db {
                             r["paid"].as_f64().unwrap_or(0.0),
                             r["change"].as_f64().unwrap_or(0.0),
                             r["payment"].as_str().unwrap_or("CASH"),
+                            r["cash_amount"].as_f64().unwrap_or(0.0),
+                            r["transfer_amount"].as_f64().unwrap_or(0.0),
                             r["status"].as_str().unwrap_or("PAID"),
                             r["void_reason"].as_str().unwrap_or(""),
                             r["voided_at"].as_str(),

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { check } from '@tauri-apps/plugin-updater';
 import { Toaster, toast } from 'sonner';
+import { CategoriesPage } from '@/components/CategoriesPage';
 import { HistoryPage } from '@/components/HistoryPage';
 import { LoginScreen } from '@/components/LoginScreen';
 import { PosPage } from '@/components/PosPage';
@@ -24,8 +25,10 @@ const DEFAULT_SETTINGS: SettingsMap = {
   qr_image: '',
   qr_label: '',
   promptpay_id: '',
+  show_qr: '1',
   printer: '',
   paper_width: '58',
+  auto_print: '1',
 };
 
 export default function App() {
@@ -34,6 +37,7 @@ export default function App() {
   const [page, setPage] = useState<DesktopPage>('pos');
   const [version, setVersion] = useState('2.0.0');
   const [products, setProducts] = useState<Product[]>([]);
+  const [categories, setCategories] = useState<string[]>([]);
   const [staffList, setStaffList] = useState<string[]>([]);
   const [settings, setSettings] = useState<SettingsMap>(DEFAULT_SETTINGS);
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
@@ -44,14 +48,16 @@ export default function App() {
 
   const loadData = useCallback(async () => {
     try {
-      const [prods, staff, sets, st, sh] = await Promise.all([
+      const [prods, cats, staff, sets, st, sh] = await Promise.all([
         api.listProducts(true),
+        api.listCategories().catch(() => [] as string[]),
         api.listStaff(),
         api.getSettings(),
         api.syncStatus(),
         api.getActiveShift().catch(() => null),
       ]);
       setProducts(prods);
+      setCategories(cats);
       setStaffList(staff);
       setSettings({ ...DEFAULT_SETTINGS, ...sets });
       setSyncStatus(st);
@@ -176,6 +182,7 @@ export default function App() {
         {page === 'pos' && (
           <PosPage
             products={products}
+            categories={categories}
             staffList={staffList}
             activeShift={activeShift}
             settings={settings}
@@ -197,6 +204,16 @@ export default function App() {
         )}
         {page === 'products' && (
           <ProductsPage
+            products={products}
+            categories={categories}
+            canDelete={syncStatus?.account_role !== 'staff'}
+            readOnly={readOnly}
+            onRefresh={loadData}
+          />
+        )}
+        {page === 'categories' && (
+          <CategoriesPage
+            categories={categories}
             products={products}
             canDelete={syncStatus?.account_role !== 'staff'}
             readOnly={readOnly}

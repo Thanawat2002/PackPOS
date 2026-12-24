@@ -39,6 +39,13 @@ export function StockPage({
   onPreview,
 }: StockPageProps) {
   const [type, setType] = useState<'IN' | 'OUT' | 'ADJUST'>('IN');
+  const canAdjust = canDelete;
+
+  useEffect(() => {
+    if (!canAdjust && type === 'ADJUST') {
+      setType('IN');
+    }
+  }, [canAdjust, type]);
   const [productId, setProductId] = useState('');
   const [qty, setQty] = useState('');
   const [person, setPerson] = useState(loggedInUser || '');
@@ -150,12 +157,16 @@ export function StockPage({
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-3">
             {/* Segmented Movement Type */}
-            <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-slate-100 p-1 sm:max-w-md">
+            <div
+              className={`grid gap-1.5 rounded-xl bg-slate-100 p-1 sm:max-w-md ${
+                canAdjust ? 'grid-cols-3' : 'grid-cols-2'
+              }`}
+            >
               {(
                 [
                   ['IN', 'รับเข้า (+)'],
                   ['OUT', 'เบิกใช้ (-)'],
-                  ['ADJUST', 'ปรับยอด'],
+                  ...(canAdjust ? ([['ADJUST', 'ปรับยอด']] as const) : []),
                 ] as ['IN' | 'OUT' | 'ADJUST', string][]
               ).map(([id, label]) => (
                 <button

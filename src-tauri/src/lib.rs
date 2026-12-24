@@ -163,6 +163,9 @@ fn add_movement(
     let mv = {
         let guard = state.db.lock().map_err(|_| "DB lock error")?;
         license::assert_writable(&guard)?;
+        if movement.kind == "ADJUST" && guard.get_sync_config().account_role == "staff" {
+            return Err("เฉพาะเจ้าของร้านเท่านั้นที่ปรับยอดสต๊อกได้".to_string());
+        }
         guard.add_movement(movement)?
     };
     spawn_kick_sync(&state, app);
@@ -322,6 +325,73 @@ fn save_staff(
     Ok(clean)
 }
 
+#[tauri::command]
+fn list_categories(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    Ok(state.db.lock().map_err(|_| "DB lock error")?.list_categories())
+}
+
+#[tauri::command]
+fn save_categories(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    names: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let clean = {
+        let guard = state.db.lock().map_err(|_| "DB lock error")?;
+        license::assert_writable(&guard)?;
+        guard.save_categories(names)?
+    };
+    spawn_kick_sync(&state, app);
+    Ok(clean)
+}
+
+#[tauri::command]
+fn rename_category(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    old_name: String,
+    new_name: String,
+) -> Result<Vec<String>, String> {
+    let clean = {
+        let guard = state.db.lock().map_err(|_| "DB lock error")?;
+        license::assert_writable(&guard)?;
+        guard.rename_category(&old_name, &new_name)?
+    };
+    spawn_kick_sync(&state, app);
+    Ok(clean)
+}
+
+#[tauri::command]
+fn delete_category(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    name: String,
+) -> Result<Vec<String>, String> {
+    let clean = {
+        let guard = state.db.lock().map_err(|_| "DB lock error")?;
+        license::assert_writable(&guard)?;
+        guard.delete_category(&name)?
+    };
+    spawn_kick_sync(&state, app);
+    Ok(clean)
+}
+
+#[tauri::command]
+fn set_category_products(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    category: String,
+    product_ids: Vec<String>,
+) -> Result<(), String> {
+    {
+        let guard = state.db.lock().map_err(|_| "DB lock error")?;
+        license::assert_writable(&guard)?;
+        guard.set_category_products(&category, product_ids)?;
+    }
+    spawn_kick_sync(&state, app);
+    Ok(())
+}
+
 // ---------- Shifts ----------
 #[tauri::command]
 fn get_active_shift(state: State<'_, AppState>) -> Result<Option<Shift>, String> {
@@ -461,6 +531,7 @@ async fn sync_logout(state: State<'_, AppState>, app: AppHandle) -> Result<bool,
     let settings = guard.get_settings();
     let printer_name = settings.get("printer").cloned().unwrap_or_default();
     let paper_width = settings.get("paper_width").cloned().unwrap_or_default();
+    let auto_print = settings.get("auto_print").cloned().unwrap_or_default();
     let device_id = guard.get_sync_config().device_id;
     let file = guard.path.clone();
     let backup_path = PathBuf::from(format!("{}.before-logout", file.display()));
@@ -481,6 +552,9 @@ async fn sync_logout(state: State<'_, AppState>, app: AppHandle) -> Result<bool,
     }
     if !paper_width.is_empty() {
         let _ = guard.set_local("paper_width", &paper_width);
+    }
+    if !auto_print.is_empty() {
+        let _ = guard.set_local("auto_print", &auto_print);
     }
     if !device_id.is_empty() {
         let _ = guard.set_local("device_id", &device_id);
@@ -631,6 +705,11 @@ pub fn run() {
             save_settings,
             list_staff,
             save_staff,
+            list_categories,
+            save_categories,
+            rename_category,
+            delete_category,
+            set_category_products,
             get_active_shift,
             open_shift,
             update_shift_opening_cash,

@@ -168,7 +168,11 @@ export function SalesPage({ api, shops, forcedShopId, ensureShops }: SalesPagePr
             </div>
             <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2">
               <div className="text-xs text-slate-500">
-                {s.payment === 'CASH' ? 'เงินสด' : 'โอนเงิน'}
+                {s.payment === 'MIXED'
+                  ? `ผสม (สด ${money(s.cash_amount || 0)} / โอน ${money(s.transfer_amount || 0)})`
+                  : s.payment === 'CASH'
+                    ? 'เงินสด'
+                    : 'โอนเงิน'}
                 {s.staff ? ` · ${s.staff}` : ''}
               </div>
               <div className="text-base font-extrabold tabular-nums text-emerald-700">
@@ -232,7 +236,13 @@ export function SalesPage({ api, shops, forcedShopId, ensureShops }: SalesPagePr
                       <TableCell>{(s.created_at || '').slice(0, 16)}</TableCell>
                       <TableCell>{shopName(s.shop_id)}</TableCell>
                       <TableCell>{s.staff || <span className="text-muted-foreground">-</span>}</TableCell>
-                      <TableCell>{s.payment === 'CASH' ? 'เงินสด' : 'โอน'}</TableCell>
+                      <TableCell>
+                        {s.payment === 'MIXED'
+                          ? `ผสม (${money(s.cash_amount || 0)}+${money(s.transfer_amount || 0)})`
+                          : s.payment === 'CASH'
+                            ? 'เงินสด'
+                            : 'โอน'}
+                      </TableCell>
                       <TableCell className="text-right">{money(s.total)}</TableCell>
                       <TableCell>
                         {s.status === 'VOID' ? (
@@ -265,6 +275,12 @@ export function SalesPage({ api, shops, forcedShopId, ensureShops }: SalesPagePr
                             {s.payment === 'CASH' && (
                               <div className="text-muted-foreground">
                                 รับเงิน {money(s.paid)} · ทอน {money(s.change)}
+                              </div>
+                            )}
+                            {s.payment === 'MIXED' && (
+                              <div className="text-muted-foreground">
+                                เงินสด {money(s.cash_amount || 0)} · โอน {money(s.transfer_amount || 0)}
+                                {Number(s.change) > 0 ? ` · ทอน ${money(s.change)}` : ''}
                               </div>
                             )}
                             {s.status === 'VOID' && (

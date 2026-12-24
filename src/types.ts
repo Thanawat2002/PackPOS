@@ -1,4 +1,4 @@
-export type DesktopPage = 'pos' | 'stock' | 'products' | 'history' | 'settings';
+export type DesktopPage = 'pos' | 'stock' | 'products' | 'categories' | 'history' | 'settings';
 
 export type VatMode = 'NONE' | 'INCLUDED' | 'EXCLUDED';
 
@@ -13,6 +13,8 @@ export interface Product {
   active: number;
   stock_qty: number;
   barcode: string;
+  category: string;
+  image?: string;
   updated_at: string;
 }
 
@@ -25,6 +27,8 @@ export interface SaveProductInput {
   min_qty?: number;
   sort_order?: number;
   barcode?: string;
+  category?: string;
+  image?: string;
 }
 
 export interface Movement {
@@ -67,7 +71,9 @@ export interface Sale {
   note: string;
   paid: number;
   change: number;
-  payment: 'CASH' | 'TRANSFER';
+  payment: 'CASH' | 'TRANSFER' | 'MIXED';
+  cash_amount?: number;
+  transfer_amount?: number;
   status: 'PAID' | 'VOID';
   void_reason: string;
   voided_at: string | null;
@@ -175,7 +181,9 @@ export interface SettingsMap {
   qr_image: string;
   qr_label: string;
   promptpay_id: string;
+  show_qr: string;
   printer: string;
   paper_width: '58' | '80';
+  auto_print: string;
   [key: string]: string;
 }

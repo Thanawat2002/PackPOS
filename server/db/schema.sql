@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS products (
   min_qty INTEGER NOT NULL DEFAULT 0,
   active INTEGER NOT NULL DEFAULT 1,
   barcode TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT '',
+  image TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL,
   seq INTEGER NOT NULL
 );
@@ -54,6 +56,8 @@ CREATE TABLE IF NOT EXISTS sales (
   paid REAL NOT NULL,
   change REAL NOT NULL,
   payment TEXT NOT NULL,
+  cash_amount REAL NOT NULL DEFAULT 0,
+  transfer_amount REAL NOT NULL DEFAULT 0,
   status TEXT NOT NULL,
   void_reason TEXT NOT NULL DEFAULT '',
   voided_at TEXT,

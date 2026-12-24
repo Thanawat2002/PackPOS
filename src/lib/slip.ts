@@ -108,9 +108,13 @@ export function buildReceipt(sale: Sale, settings: SettingsMap, reprint = false)
   const incVat = isIncludedVat ? Math.round(((Number(sale.total) * 7) / 107) * 100) / 100 : 0;
   const preVat = isIncludedVat ? Math.round((Number(sale.total) - incVat) * 100) / 100 : 0;
   const pay =
-    sale.payment === 'CASH'
-      ? row('รับเงินสด', money(sale.paid)) + row('เงินทอน', money(sale.change), 'b')
-      : row('ชำระโดย', 'โอนเงิน');
+    sale.payment === 'MIXED'
+      ? row('ชำระเงินสด', money(Number(sale.cash_amount) || 0)) +
+        row('โอนเงิน', money(Number(sale.transfer_amount) || 0)) +
+        (Number(sale.change) > 0 ? row('เงินทอน', money(sale.change), 'b') : '')
+      : sale.payment === 'CASH'
+        ? row('รับเงินสด', money(sale.paid)) + row('เงินทอน', money(sale.change), 'b')
+        : row('ชำระโดย', 'โอนเงิน');
 
   const vatRows = isExcludedVat
     ? row('ยอดสินค้า', money(subtotalSum)) +

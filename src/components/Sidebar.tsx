@@ -6,6 +6,7 @@ import {
   CloudOff,
   Crown,
   Download,
+  FolderOpen,
   History,
   LogOut,
   Package,
@@ -23,9 +24,10 @@ import type { DesktopPage, Shift, SyncStatus } from '@/types';
 
 const NAV_ITEMS: { id: DesktopPage; label: string; shortLabel: string; icon: typeof ShoppingCart }[] = [
   { id: 'pos', label: 'ขายสินค้า', shortLabel: 'ขาย', icon: ShoppingCart },
+  { id: 'history', label: 'ประวัติบิล', shortLabel: 'บิล', icon: History },
   { id: 'stock', label: 'สต๊อกสินค้า', shortLabel: 'สต๊อก', icon: Boxes },
   { id: 'products', label: 'สินค้า', shortLabel: 'สินค้า', icon: Tag },
-  { id: 'history', label: 'ประวัติบิล', shortLabel: 'บิล', icon: History },
+  { id: 'categories', label: 'หมวดหมู่', shortLabel: 'หมวดหมู่', icon: FolderOpen },
   { id: 'settings', label: 'ตั้งค่า', shortLabel: 'ตั้งค่า', icon: Settings },
 ];
 

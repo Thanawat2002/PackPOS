@@ -536,7 +536,11 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
                                   {fmtDt(s.created_at)}
                                 </TableCell>
                                 <TableCell className="whitespace-nowrap text-xs">
-                                  {s.payment === 'TRANSFER' ? 'โอนเงิน' : 'เงินสด'}
+                                  {s.payment === 'MIXED'
+                                    ? `ผสม (${money(s.cash_amount || 0)}+${money(s.transfer_amount || 0)})`
+                                    : s.payment === 'TRANSFER'
+                                      ? 'โอนเงิน'
+                                      : 'เงินสด'}
                                 </TableCell>
                                 <TableCell className="whitespace-nowrap text-right font-semibold tabular-nums">
                                   {money(s.total)} ฿
