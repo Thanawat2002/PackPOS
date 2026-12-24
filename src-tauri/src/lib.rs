@@ -446,8 +446,8 @@ async fn sync_logout(state: State<'_, AppState>, app: AppHandle) -> Result<bool,
         guard.pending_count()
     };
 
+    let _sync_lock = state.sync_lock.lock().await;
     if pending_before > 0 {
-        let _lock = state.sync_lock.lock().await;
         let _ = sync::sync_now(&state.db, &app).await;
     }
 
@@ -465,9 +465,15 @@ async fn sync_logout(state: State<'_, AppState>, app: AppHandle) -> Result<bool,
     let file = guard.path.clone();
     let backup_path = PathBuf::from(format!("{}.before-logout", file.display()));
     let _ = guard.backup(&backup_path);
+    guard.close_file()?;
     for ext in ["", "-wal", "-shm"] {
         let p = PathBuf::from(format!("{}{ext}", file.display()));
-        let _ = std::fs::remove_file(p);
+        if let Err(e) = std::fs::remove_file(&p) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                let _ = guard.reopen();
+                return Err(format!("ล้างฐานข้อมูลเก่าไม่สำเร็จ: {e}"));
+            }
+        }
     }
     guard.reopen()?;
     if !printer_name.is_empty() {
@@ -551,11 +557,20 @@ fn db_restore(state: State<'_, AppState>, src: String) -> Result<String, String>
     let file = guard.path.clone();
     let backup_path = PathBuf::from(format!("{}.before-restore", file.display()));
     guard.backup(&backup_path)?;
+    guard.close_file()?;
     for ext in ["", "-wal", "-shm"] {
         let p = PathBuf::from(format!("{}{ext}", file.display()));
-        let _ = std::fs::remove_file(p);
+        if let Err(e) = std::fs::remove_file(&p) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                let _ = guard.reopen();
+                return Err(format!("ลบฐานข้อมูลเก่าก่อนกู้คืนไม่สำเร็จ: {e}"));
+            }
+        }
     }
-    std::fs::copy(&src, &file).map_err(|e| format!("กู้คืนไฟล์ไม่สำเร็จ: {e}"))?;
+    if let Err(e) = std::fs::copy(&src, &file) {
+        let _ = guard.reopen();
+        return Err(format!("กู้คืนไฟล์ไม่สำเร็จ: {e}"));
+    }
     guard.reopen()?;
     Ok(src)
 }

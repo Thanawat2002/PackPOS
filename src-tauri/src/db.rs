@@ -389,6 +389,15 @@ impl Db {
         Ok(me)
     }
 
+    /// ปิด file handle ของ SQLite บนดิสก์ก่อนลบ/กู้คืนไฟล์ (จำเป็นบน Windows เพื่อไม่ให้ติด file lock)
+    pub fn close_file(&mut self) -> Result<(), String> {
+        let dummy = Connection::open_in_memory()
+            .map_err(|e| format!("ปิดฐานข้อมูลชั่วคราวไม่สำเร็จ: {e}"))?;
+        let old = std::mem::replace(&mut self.conn, dummy);
+        drop(old);
+        Ok(())
+    }
+
     pub fn reopen(&mut self) -> Result<(), String> {
         let conn = Connection::open(&self.path).map_err(|e| format!("เปิดฐานข้อมูลไม่ได้: {e}"))?;
         conn.pragma_update(None, "journal_mode", "WAL")
