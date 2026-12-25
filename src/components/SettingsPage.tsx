@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   ClipboardCheck,
   DatabaseBackup,
@@ -17,6 +17,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { api } from '@/lib/api';
+import { mergeEdits } from '@/lib/form';
 import { PLAN_TH } from '@/lib/format';
 import { buildReceipt } from '@/lib/slip';
 import type { LicenseStatus, SettingsMap, Shift, VatMode } from '@/types';
@@ -65,12 +66,20 @@ export function SettingsPage({
   const [licCode, setLicCode] = useState('');
   const [busy, setBusy] = useState(false);
 
+  // sync โหลดค่าใหม่ได้ระหว่างที่ผู้ใช้กำลังพิมพ์ จึงต้องไม่ทับช่องที่แก้ค้างไว้
+  const baseForm = useRef(settings);
   useEffect(() => {
-    setForm(settings);
+    const base = baseForm.current;
+    baseForm.current = settings;
+    setForm((prev) => mergeEdits(prev, base, settings));
   }, [settings]);
 
+  const baseStaff = useRef(staffText);
   useEffect(() => {
-    setStaffText(staffList.join('\n'));
+    const base = baseStaff.current;
+    const next = staffList.join('\n');
+    baseStaff.current = next;
+    setStaffText((prev) => (prev === base ? next : prev));
   }, [staffList]);
 
   useEffect(() => {
@@ -107,6 +116,7 @@ export function SettingsPage({
           .map((s) => s.trim())
           .filter(Boolean);
         await api.saveStaff(names);
+        setStaffText(names.join('\n'));
       }
       toast.success('บันทึกการตั้งค่าแล้ว');
       onRefresh();

@@ -318,3 +318,89 @@ describe('PP-09 migration', () => {
     expect(changes.sales[0]).toMatchObject({ cash_amount: 5, transfer_amount: 15 });
   });
 });
+
+describe('PP-11 แอปเก่าที่ไม่ส่งบางคอลัมน์', () => {
+  const { category, image, ...oldRow } = product({ price: 12, updated_at: T1 });
+
+  test('หมวดและรูปเดิมไม่หาย แต่ราคาอัปเดต', async () => {
+    await push(owner, { products: [product({ category: 'กล่อง', image: 'IMG' })] });
+    await push(owner, { products: [oldRow] });
+    expect(row("SELECT price, category, image FROM products WHERE id = 'p1'")).toEqual({ price: 12, category: 'กล่อง', image: 'IMG' });
+  });
+
+  test('แอปใหม่ยังล้างหมวดและรูปได้ และสินค้าใหม่จากแอปเก่าใช้ค่าว่าง', async () => {
+    await push(owner, { products: [product({ category: 'กล่อง', image: 'IMG' })] });
+    await push(owner, { products: [{ ...oldRow, id: 'p2' }, product({ updated_at: T1 }), { ...oldRow, id: 'p3' }] });
+    expect(row("SELECT category, image FROM products WHERE id = 'p1'")).toEqual({ category: '', image: '' });
+    expect(row("SELECT category, image FROM products WHERE id = 'p2'")).toEqual({ category: '', image: '' });
+    expect(row('SELECT COUNT(*) AS n, COUNT(DISTINCT seq) AS s FROM products')).toEqual({ n: 3, s: 3 });
+  });
+});
+
+describe('PP-12 คืนเงินบิลจากกะที่ปิดแล้ว', () => {
+  const shift = (o) => ({
+    id: 'sh2', device_no: 1, staff: 'owner1', status: 'OPEN', opened_at: '2026-01-01 12:00:00', closed_at: null,
+    opening_cash: 0, cash_sales: 0, transfer_sales: 0, total_sales: 0, discount_total: 0, bill_count: 0, void_count: 0,
+    expected_cash: 0, actual_cash: null, cash_diff: null, note: '', updated_at: T0, ...o,
+  });
+
+  test('ยอดสดของกะที่เปิดอยู่หักเงินคืน และเห็นบิลที่คืนในกะนั้น', async () => {
+    await push(owner, {
+      shifts: [shift({ id: 'sh1', status: 'CLOSED', closed_at: '2026-01-01 11:00:00', opened_at: '2026-01-01 06:00:00', cash_sales: 20, total_sales: 20 }), shift()],
+      sales: [
+        sale({ shift_id: 'sh1', status: 'VOID', void_shift_id: 'sh2', updated_at: T1 }),
+        sale({ id: 's2', shift_id: 'sh2', total: 50 }),
+      ],
+    });
+    const { shifts } = await ok('GET', '/api/admin/shifts?from=2026-01-01&to=2026-01-01', { token: ownerWeb });
+    expect(shifts.find((s) => s.id === 'sh2')).toMatchObject({ cash_sales: 30, total_sales: 30, expected_cash: 30, bill_count: 1, void_count: 1 });
+    expect(shifts.find((s) => s.id === 'sh1')).toMatchObject({ cash_sales: 20 });
+    const { sales } = await ok('GET', '/api/admin/shifts/sh2/sales', { token: ownerWeb });
+    expect(sales.map((s) => s.id).sort()).toEqual(['s1', 's2']);
+    expect((await pull(owner)).changes.sales.find((s) => s.id === 's1').void_shift_id).toBe('sh2');
+  });
+});
+
+describe('PP-13 คีย์ต่ออายุ', () => {
+  const addKey = (code, plan = 'MONTHLY', days = 30) =>
+    db.query("INSERT INTO license_keys (code, plan, days, created_at) VALUES (?, ?, ?, '')").run(code, plan, days);
+  const redeem = (code) => call('POST', '/api/license/redeem', { token: owner, body: { code } });
+  const setPlan = (plan, expires = null) => db.query('UPDATE shops SET plan = ?, expires_at = ?').run(plan, expires);
+  const used = () => row('SELECT COUNT(*) AS n FROM license_keys WHERE used_shop_id IS NOT NULL').n;
+
+  test.each([['SUSPENDED', 403], ['LIFETIME', 409]])('ร้าน %s ใช้คีย์ไม่ได้และคีย์ไม่ถูกใช้', async (plan, status) => {
+    setPlan(plan);
+    addKey('K1');
+    expect((await redeem('K1')).status).toBe(status);
+    expect(row('SELECT plan FROM shops').plan).toBe(plan);
+    expect(used()).toBe(0);
+  });
+
+  test('คีย์สองใบที่ใช้พร้อมกัน นับวันครบเท่าจำนวนใบที่สำเร็จ', async () => {
+    const start = Date.now() + 10 * 86400000;
+    setPlan('MONTHLY', new Date(start).toISOString());
+    addKey('K1');
+    addKey('K2');
+    const done = (await Promise.all([redeem('K1'), redeem('K2')])).filter((r) => r.status === 200).length;
+    expect(done).toBeGreaterThan(0);
+    expect(used()).toBe(done);
+    expect(Date.parse(row('SELECT expires_at FROM shops').expires_at)).toBe(start + done * 30 * 86400000);
+  });
+});
+
+describe('PP-15 index และ migration 013', () => {
+  const plan = (sql) => db.query(`EXPLAIN QUERY PLAN ${sql}`).all().map((r) => r.detail).join('|');
+  const check = () => {
+    expect(plan("SELECT name FROM sale_items WHERE sale_id = 'x' ORDER BY rowid")).toContain('idx_sale_items_sale');
+    expect(plan("SELECT id FROM movements WHERE shop_id = 'x' AND created_at >= 'a' ORDER BY created_at DESC")).toContain('idx_movements_created');
+  };
+  test('ฐานข้อมูลใหม่มี index', check);
+  test('ฐานข้อมูลเดิมที่รัน 013 แล้วมี index และ sync ได้', async () => {
+    for (const i of ['idx_sale_items_sale', 'idx_movements_created', 'idx_sales_void_shift']) db.exec(`DROP INDEX IF EXISTS ${i}`);
+    if (db.query("SELECT 1 FROM pragma_table_info('sales') WHERE name = 'void_shift_id'").get()) db.exec('ALTER TABLE sales DROP COLUMN void_shift_id');
+    db.exec(readSql('migrations/013-refund-shift-and-indexes.sql'));
+    check();
+    await push(owner, { sales: [sale({ void_shift_id: 'x' })] });
+    expect(row('SELECT void_shift_id FROM sales').void_shift_id).toBe('x');
+  });
+});

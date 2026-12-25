@@ -18,7 +18,7 @@ const TABLES = {
   },
   sales: {
     mode: 'lww', scoped: true, key: ['id'],
-    cols: ['id', 'shop_id', 'receipt_no', 'total', 'discount', 'note', 'paid', 'change', 'payment', 'cash_amount', 'transfer_amount', 'status', 'void_reason', 'voided_at', 'staff', 'shift_id', 'created_at', 'updated_at'],
+    cols: ['id', 'shop_id', 'receipt_no', 'total', 'discount', 'note', 'paid', 'change', 'payment', 'cash_amount', 'transfer_amount', 'status', 'void_reason', 'voided_at', 'staff', 'shift_id', 'void_shift_id', 'created_at', 'updated_at'],
   },
   shifts: {
     mode: 'lww', scoped: true, key: ['id'],
@@ -148,7 +148,7 @@ async function touchShop(req, env, shop) {
  * - lww: แทนที่เมื่อ updated_at ใหม่กว่า และต้องเป็นแถวของร้านเดียวกัน
  * - append: มีอยู่แล้วไม่แตะ
  */
-const COL_DEFAULT_SQL = { discount: '0', note: "''", barcode: "''", category: "''", image: "''", shift_id: "''", cash_amount: '0', transfer_amount: '0' };
+const COL_DEFAULT_SQL = { discount: '0', note: "''", barcode: "''", category: "''", image: "''", shift_id: "''", void_shift_id: "''", cash_amount: '0', transfer_amount: '0' };
 const NEXT_SEQ = `(SELECT v FROM counter WHERE k = 'seq') * ${SEQ_SPAN}`;
 
 // ?1 = แถว (JSON), ?2 = shop_id, ?3 = ลำดับของแถวแรกในชุดนี้ (seq ต้องไม่ซ้ำเมื่อแบ่งหลายชุด)
@@ -163,21 +163,22 @@ function insertSql(name, where = 'true') {
     SELECT ${select.join(', ')}, ${NEXT_SEQ} + ?3 + CAST(key AS INTEGER) FROM json_each(?1) WHERE ${where}`;
 }
 
-function upsertSql(name) {
+// skip = คอลัมน์ที่แอปรุ่นเก่าไม่ได้ส่งมา → คงค่าเดิมไว้ ไม่ทับด้วยค่าว่าง
+function upsertSql(name, skip = []) {
   const t = TABLES[name];
   if (t.mode === 'append') return `${insertSql(name)} ON CONFLICT DO NOTHING`;
-  const set = t.cols.filter((c) => !t.key.includes(c)).map((c) => `${c} = excluded.${c}`);
+  const set = t.cols.filter((c) => !t.key.includes(c) && !skip.includes(c)).map((c) => `${c} = excluded.${c}`);
   return `${insertSql(name)} ON CONFLICT(${t.key.join(', ')}) DO UPDATE SET ${set.join(', ')}, seq = excluded.seq
     WHERE excluded.updated_at > ${name}.updated_at AND ${name}.shop_id = excluded.shop_id`;
 }
 
 // แบ่งแถวเป็นชุดตามขนาด byte แล้วสร้างคำสั่งละชุด
-function chunkedStmts(env, sql, rows, shopId) {
+function chunkedStmts(env, sql, rows, shopId, start = 0) {
   const enc = new TextEncoder();
   const stmts = [];
   let chunk = [];
   let bytes = 0;
-  let offset = 0;
+  let offset = start;
   const flush = () => {
     if (!chunk.length) return;
     stmts.push(env.DB.prepare(sql).bind(`[${chunk.join(',')}]`, shopId, offset));
@@ -194,6 +195,24 @@ function chunkedStmts(env, sql, rows, shopId) {
   }
   flush();
   return stmts;
+}
+
+// แยกแถวตามคอลัมน์ที่ไม่ได้ส่งมา (ปกติมีกลุ่มเดียว เพราะแอปรุ่นเดียวกันส่งครบเท่ากันทุกแถว)
+function upsertStmts(env, name, rows, shopId) {
+  const optional = TABLES[name].cols.filter((c) => c in COL_DEFAULT_SQL);
+  const groups = new Map();
+  for (const r of rows) {
+    const skip = optional.filter((c) => r?.[c] === undefined);
+    const key = skip.join();
+    if (!groups.has(key)) groups.set(key, { skip, rows: [] });
+    groups.get(key).rows.push(r);
+  }
+  let start = 0;
+  return [...groups.values()].flatMap((g) => {
+    const stmts = chunkedStmts(env, upsertSql(name, g.skip), g.rows, shopId, start);
+    start += g.rows.length;
+    return stmts;
+  });
 }
 
 // ---------- สิทธิ์ของ staff ใน push ----------
@@ -256,7 +275,7 @@ function staffStmts(env, name, rows, shop) {
       SELECT 1 FROM sales s WHERE s.id = json_extract(value, '$.sale_id') AND s.shop_id = ?2 AND s.status = 'VOID')`;
     return chunkedStmts(env, `${insertSql(name, `(${where})`)} ON CONFLICT DO NOTHING`, allowed, shop.id);
   }
-  return chunkedStmts(env, upsertSql(name), rows, shop.id);
+  return upsertStmts(env, name, rows, shop.id);
 }
 
 async function push(req, env, shop) {
@@ -273,7 +292,7 @@ async function push(req, env, shop) {
   for (const n of names) {
     stmts.push(...(shop.device_role === 'staff'
       ? staffStmts(env, n, changes[n], shop)
-      : chunkedStmts(env, upsertSql(n), changes[n], shop.id)));
+      : upsertStmts(env, n, changes[n], shop.id)));
   }
   await env.DB.batch(stmts);
   return json({ ok: true, accepted: total });
@@ -308,12 +327,20 @@ async function redeemLicense(req, env, shop) {
   const key = await env.DB.prepare('SELECT * FROM license_keys WHERE code = ?').bind(code).first();
   if (!key) return fail(404, 'ไม่พบรหัสต่ออายุนี้');
   if (key.used_shop_id) return fail(409, 'รหัสต่ออายุนี้ถูกใช้งานไปแล้ว');
+  if (shop.plan === 'SUSPENDED') return fail(403, 'ร้านนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ');
+  if (shop.plan === 'LIFETIME') return fail(409, 'ร้านนี้ใช้งานได้ตลอดชีพอยู่แล้ว ไม่ต้องใช้รหัสต่ออายุ');
   const now = new Date().toISOString();
   const nextExpiry = computeExpiry(shop, key.plan, key.days);
-  const res = await env.DB.prepare('UPDATE license_keys SET used_shop_id = ?, used_at = ? WHERE code = ? AND used_shop_id IS NULL')
-    .bind(shop.id, now, code).run();
-  if (!res.meta.changes) return fail(409, 'รหัสต่ออายุนี้ถูกใช้งานไปแล้ว');
-  await env.DB.prepare('UPDATE shops SET plan = ?, expires_at = ? WHERE id = ?').bind(key.plan, nextExpiry, shop.id).run();
+  // คีย์กับวันหมดอายุต้องเปลี่ยนพร้อมกัน และเฉพาะเมื่อแพ็กเกจของร้านยังเป็นค่าที่ใช้คำนวณ
+  const [res] = await env.DB.batch([
+    env.DB.prepare(`UPDATE license_keys SET used_shop_id = ?1, used_at = ?2 WHERE code = ?3 AND used_shop_id IS NULL
+      AND EXISTS (SELECT 1 FROM shops WHERE id = ?1 AND plan = ?4 AND expires_at IS ?5)`)
+      .bind(shop.id, now, code, shop.plan, shop.expires_at ?? null),
+    env.DB.prepare(`UPDATE shops SET plan = ?1, expires_at = ?2 WHERE id = ?3 AND plan = ?6 AND expires_at IS ?7
+      AND EXISTS (SELECT 1 FROM license_keys WHERE code = ?4 AND used_shop_id = ?3 AND used_at = ?5)`)
+      .bind(key.plan, nextExpiry, shop.id, code, now, shop.plan, shop.expires_at ?? null),
+  ]);
+  if (!res.meta.changes) return fail(409, 'ใช้รหัสไม่สำเร็จ รหัสอาจถูกใช้ไปแล้ว กรุณาลองใหม่อีกครั้ง');
   const updated = { ...shop, plan: key.plan, expires_at: nextExpiry };
   return json({ ok: true, license: licensePayload(updated) });
 }
@@ -1226,15 +1253,21 @@ async function adminShifts(env, url, who) {
   if (openIds.length) {
     const ph = openIds.map(() => '?').join(', ');
     const { results: liveRows } = await env.DB.prepare(
-      `SELECT shift_id,
-              COUNT(CASE WHEN status = 'PAID' THEN 1 END) AS bill_count,
-              COUNT(CASE WHEN status = 'VOID' THEN 1 END) AS void_count,
-              COALESCE(SUM(CASE WHEN status = 'PAID' THEN total ELSE 0 END), 0) AS total_sales,
-              COALESCE(SUM(CASE WHEN status = 'PAID' THEN discount ELSE 0 END), 0) AS discount_total,
-              COALESCE(SUM(CASE WHEN status = 'PAID' AND payment = 'MIXED' THEN cash_amount WHEN status = 'PAID' AND payment = 'CASH' THEN total ELSE 0 END), 0) AS cash_sales,
-              COALESCE(SUM(CASE WHEN status = 'PAID' AND payment = 'MIXED' THEN transfer_amount WHEN status = 'PAID' AND payment = 'TRANSFER' THEN total ELSE 0 END), 0) AS transfer_sales
-       FROM sales WHERE shift_id IN (${ph}) GROUP BY shift_id`
-    ).bind(...openIds).all();
+      `SELECT sid AS shift_id,
+              SUM(sign = 1) AS bill_count,
+              SUM(status = 'VOID') AS void_count,
+              COALESCE(SUM(sign * total), 0) AS total_sales,
+              COALESCE(SUM(CASE WHEN sign = 1 THEN discount ELSE 0 END), 0) AS discount_total,
+              COALESCE(SUM(sign * CASE payment WHEN 'MIXED' THEN cash_amount WHEN 'CASH' THEN total ELSE 0 END), 0) AS cash_sales,
+              COALESCE(SUM(sign * CASE payment WHEN 'MIXED' THEN transfer_amount WHEN 'TRANSFER' THEN total ELSE 0 END), 0) AS transfer_sales
+       FROM (
+         SELECT shift_id AS sid, CASE WHEN status = 'PAID' THEN 1 ELSE 0 END AS sign, status, payment, total, discount, cash_amount, transfer_amount
+         FROM sales WHERE shift_id IN (${ph}) AND (status = 'PAID' OR void_shift_id = '')
+         UNION ALL
+         SELECT void_shift_id, -1, status, payment, total, discount, cash_amount, transfer_amount
+         FROM sales WHERE void_shift_id IN (${ph}) AND status = 'VOID'
+       ) GROUP BY sid`
+    ).bind(...openIds, ...openIds).all();
     const liveById = new Map((liveRows || []).map((r) => [r.shift_id, r]));
     for (const sh of shifts) {
       if (sh.status === 'OPEN') {
@@ -1263,7 +1296,7 @@ async function adminShiftSales(env, shiftId, who) {
   const [salesRes, movesRes] = await env.DB.batch([
     env.DB.prepare(
       `SELECT id, shop_id, receipt_no, total, discount, note, paid, change, payment, cash_amount, transfer_amount, status, void_reason, voided_at, staff, created_at
-       FROM sales WHERE shift_id = ? ORDER BY created_at DESC LIMIT 500`
+       FROM sales WHERE shift_id = ?1 OR void_shift_id = ?1 ORDER BY created_at DESC LIMIT 500`
     ).bind(shiftId),
     env.DB.prepare(
       `SELECT m.id, m.doc_no, m.type, m.qty, m.balance_after, m.person, m.note, m.created_at,

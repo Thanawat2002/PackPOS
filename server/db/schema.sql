@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS sales (
   voided_at TEXT,
   staff TEXT NOT NULL DEFAULT '',
   shift_id TEXT NOT NULL DEFAULT '',
+  void_shift_id TEXT NOT NULL DEFAULT '', -- กะที่คืนเงิน เมื่อยกเลิกบิลหลังกะเดิมปิดแล้ว
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   seq INTEGER NOT NULL
@@ -70,6 +71,7 @@ CREATE TABLE IF NOT EXISTS sales (
 CREATE INDEX IF NOT EXISTS idx_sales_seq ON sales(shop_id, seq);
 CREATE INDEX IF NOT EXISTS idx_sales_created ON sales(shop_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_sales_shift ON sales(shift_id);
+CREATE INDEX IF NOT EXISTS idx_sales_void_shift ON sales(void_shift_id);
 
 CREATE TABLE IF NOT EXISTS shifts (
   id TEXT PRIMARY KEY,
@@ -111,6 +113,7 @@ CREATE TABLE IF NOT EXISTS sale_items (
   seq INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sale_items_seq ON sale_items(shop_id, seq);
+CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id);
 
 CREATE TABLE IF NOT EXISTS movements (
   id TEXT PRIMARY KEY,
@@ -127,6 +130,7 @@ CREATE TABLE IF NOT EXISTS movements (
   seq INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_movements_seq ON movements(shop_id, seq);
+CREATE INDEX IF NOT EXISTS idx_movements_created ON movements(shop_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_movements_stock ON movements(shop_id, product_id);
 
 -- บัญชีเข้าหน้าเว็บเจ้าของ (username/password) + session

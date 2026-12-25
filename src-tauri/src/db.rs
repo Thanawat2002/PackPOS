@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 /// id ของรายการกลับยอด = REVERSAL_PREFIX + id เดิม (ต้องตรงกับ server/src/index.js)
 const REVERSAL_PREFIX: &str = "rev-";
@@ -88,6 +88,7 @@ const SCHEMA_V4: &str = r#"
     voided_at TEXT,
     staff TEXT NOT NULL DEFAULT '',
     shift_id TEXT NOT NULL DEFAULT '',
+    void_shift_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
@@ -627,6 +628,26 @@ impl Db {
                         )
                         .map_err(|e| e.to_string())?;
                 }
+                // แอปรุ่นก่อนไม่ได้เก็บหมวดและรูป ต้องดึงสินค้าใหม่ ไม่งั้นแก้สินค้าแล้วจะส่งค่าว่างไปทับ
+                self.set_cursor("products", 0)?;
+            }
+            if version < 10 {
+                let exists: bool = self
+                    .conn
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('sales') WHERE name = 'void_shift_id')",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if !exists {
+                    self.conn
+                        .execute(
+                            "ALTER TABLE sales ADD COLUMN void_shift_id TEXT NOT NULL DEFAULT ''",
+                            [],
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
             }
         }
         let _ = self
@@ -1135,7 +1156,7 @@ impl Db {
                 .optional()
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| "มีสินค้าที่ไม่พบหรือปิดใช้งานแล้ว".to_string())?;
-            if p.active == 0 {
+            if p.active != 1 {
                 return Err("มีสินค้าที่ไม่พบหรือปิดใช้งานแล้ว".to_string());
             }
             if qty > p.stock_qty {
@@ -1269,6 +1290,38 @@ impl Db {
         self.tx(|| self.void_sale_in_tx(id, reason))
     }
 
+    /// กะที่ต้องหักเงินคืนของบิลนี้: ถ้ากะเดิมยังเปิดอยู่ ยอดลดเองจึงคืนค่าว่าง
+    /// ถ้าปิดไปแล้วให้หักจากกะปัจจุบัน เพราะเงินออกจากลิ้นชักตอนนี้ และยอดกะเดิมนับไปแล้ว
+    fn shift_for_refund(&self, sale: &Sale) -> Result<String, String> {
+        let still_open: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sales s JOIN shifts sh ON sh.id = s.shift_id
+                 WHERE s.id = ?1 AND sh.status = 'OPEN')",
+                [&sale.id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if still_open {
+            return Ok(String::new());
+        }
+        let shift = self.ensure_shift("")?;
+        let refund = format!("คืนเงินบิล {} ของกะก่อน {:.2} บาท", sale.receipt_no, sale.total);
+        let note = if shift.note.is_empty() {
+            refund
+        } else {
+            format!("{} | {refund}", shift.note)
+        };
+        self.conn
+            .execute(
+                "UPDATE shifts SET note = ?1, updated_at = ?2 WHERE id = ?3",
+                params![note, now_iso(), shift.id],
+            )
+            .map_err(|e| e.to_string())?;
+        self.enqueue("shifts", &shift.id)?;
+        Ok(shift.id)
+    }
+
     fn void_sale_in_tx(&self, id: &str, reason: &str) -> Result<Sale, String> {
         let sale = self
             .get_sale(id)?
@@ -1277,10 +1330,11 @@ impl Db {
             return Err("บิลนี้ถูกยกเลิกไปแล้ว".to_string());
         }
         let note = reason.trim();
+        let refund_shift = self.shift_for_refund(&sale)?;
         self.conn
             .execute(
-                "UPDATE sales SET status='VOID', void_reason=?1, voided_at=?2, updated_at=?3 WHERE id=?4",
-                params![note, now_local(), now_iso(), id],
+                "UPDATE sales SET status='VOID', void_reason=?1, voided_at=?2, updated_at=?3, void_shift_id=?4 WHERE id=?5",
+                params![note, now_local(), now_iso(), refund_shift, id],
             )
             .map_err(|e| e.to_string())?;
         self.enqueue("sales", id)?;
@@ -1792,17 +1846,23 @@ impl Db {
     }
 
     // ---------- shifts ----------
+    /// ยอดของกะ = บิลที่ขายในกะ ลบเงินที่คืนในกะนี้ให้บิลของกะก่อน (`void_shift_id`)
     fn compute_shift_totals(&self, shift_id: &str) -> Result<(f64, f64, f64, f64, i64, i64), String> {
         self.conn
             .query_row(
                 "SELECT
-                   COALESCE(SUM(CASE WHEN status='PAID' AND payment='MIXED' THEN cash_amount WHEN status='PAID' AND payment='CASH' THEN total ELSE 0 END), 0),
-                   COALESCE(SUM(CASE WHEN status='PAID' AND payment='MIXED' THEN transfer_amount WHEN status='PAID' AND payment='TRANSFER' THEN total ELSE 0 END), 0),
-                   COALESCE(SUM(CASE WHEN status='PAID' THEN total ELSE 0 END), 0),
-                   COALESCE(SUM(CASE WHEN status='PAID' THEN discount ELSE 0 END), 0),
-                   COUNT(CASE WHEN status='PAID' THEN 1 END),
+                   COALESCE(SUM(sign * CASE payment WHEN 'MIXED' THEN cash_amount WHEN 'CASH' THEN total ELSE 0 END), 0),
+                   COALESCE(SUM(sign * CASE payment WHEN 'MIXED' THEN transfer_amount WHEN 'TRANSFER' THEN total ELSE 0 END), 0),
+                   COALESCE(SUM(sign * total), 0),
+                   COALESCE(SUM(CASE WHEN sign = 1 THEN discount ELSE 0 END), 0),
+                   COUNT(CASE WHEN sign = 1 THEN 1 END),
                    COUNT(CASE WHEN status='VOID' THEN 1 END)
-                 FROM sales WHERE shift_id = ?1",
+                 FROM (
+                   SELECT *, CASE WHEN status='PAID' THEN 1 ELSE 0 END AS sign
+                     FROM sales WHERE shift_id = ?1 AND (status='PAID' OR void_shift_id = '')
+                   UNION ALL
+                   SELECT *, -1 FROM sales WHERE void_shift_id = ?1 AND status='VOID'
+                 )",
                 [shift_id],
                 |r| {
                     Ok((
@@ -2427,7 +2487,7 @@ impl Db {
                 "sales" => self
                     .conn
                     .query_row(
-                        "SELECT id,shop_id,receipt_no,total,discount,note,paid,change,payment,cash_amount,transfer_amount,status,void_reason,voided_at,staff,shift_id,created_at,updated_at FROM sales WHERE id=?1",
+                        "SELECT id,shop_id,receipt_no,total,discount,note,paid,change,payment,cash_amount,transfer_amount,status,void_reason,voided_at,staff,shift_id,created_at,updated_at,void_shift_id FROM sales WHERE id=?1",
                         [&row_id],
                         |r| {
                             let sid = r.get::<_, String>(1)?;
@@ -2451,6 +2511,7 @@ impl Db {
                                 "voided_at": r.get::<_, Option<String>>(13)?,
                                 "staff": r.get::<_, String>(14)?,
                                 "shift_id": r.get::<_, String>(15)?,
+                                "void_shift_id": r.get::<_, String>(18)?,
                                 "created_at": r.get::<_, String>(16)?,
                                 "updated_at": r.get::<_, String>(17)?,
                             }))
@@ -2597,7 +2658,7 @@ impl Db {
                         "INSERT INTO products (id,name,size,unit,price,sort_order,min_qty,active,barcode,category,image,updated_at)
                          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
                          ON CONFLICT(id) DO UPDATE SET name=excluded.name,size=excluded.size,unit=excluded.unit,price=excluded.price,sort_order=excluded.sort_order,min_qty=excluded.min_qty,active=excluded.active,barcode=excluded.barcode,category=excluded.category,image=excluded.image,updated_at=excluded.updated_at
-                         WHERE excluded.updated_at > products.updated_at",
+                         WHERE excluded.updated_at >= products.updated_at",
                         params![
                             r["id"].as_str().unwrap_or(""),
                             r["name"].as_str().unwrap_or(""),
@@ -2639,9 +2700,9 @@ impl Db {
                 any = true;
                 self.conn
                     .execute(
-                        "INSERT INTO sales (id,shop_id,receipt_no,total,discount,note,paid,change,payment,cash_amount,transfer_amount,status,void_reason,voided_at,staff,shift_id,created_at,updated_at)
-                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
-                         ON CONFLICT(id) DO UPDATE SET shop_id=excluded.shop_id,receipt_no=excluded.receipt_no,total=excluded.total,discount=excluded.discount,note=excluded.note,paid=excluded.paid,change=excluded.change,payment=excluded.payment,cash_amount=excluded.cash_amount,transfer_amount=excluded.transfer_amount,status=excluded.status,void_reason=excluded.void_reason,voided_at=excluded.voided_at,staff=excluded.staff,shift_id=excluded.shift_id,created_at=excluded.created_at,updated_at=excluded.updated_at
+                        "INSERT INTO sales (id,shop_id,receipt_no,total,discount,note,paid,change,payment,cash_amount,transfer_amount,status,void_reason,voided_at,staff,shift_id,created_at,updated_at,void_shift_id)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
+                         ON CONFLICT(id) DO UPDATE SET shop_id=excluded.shop_id,receipt_no=excluded.receipt_no,total=excluded.total,discount=excluded.discount,note=excluded.note,paid=excluded.paid,change=excluded.change,payment=excluded.payment,cash_amount=excluded.cash_amount,transfer_amount=excluded.transfer_amount,status=excluded.status,void_reason=excluded.void_reason,voided_at=excluded.voided_at,staff=excluded.staff,shift_id=excluded.shift_id,void_shift_id=excluded.void_shift_id,created_at=excluded.created_at,updated_at=excluded.updated_at
                          WHERE excluded.updated_at > sales.updated_at",
                         params![
                             r["id"].as_str().unwrap_or(""),
@@ -2662,6 +2723,7 @@ impl Db {
                             r["shift_id"].as_str().unwrap_or(""),
                             r["created_at"].as_str().unwrap_or(""),
                             r["updated_at"].as_str().unwrap_or(""),
+                            r["void_shift_id"].as_str().unwrap_or(""),
                         ],
                     )
                     .map_err(|e| e.to_string())?;
@@ -3729,5 +3791,104 @@ mod tests {
         assert_eq!(staff.list_categories(), vec!["A".to_string()]);
         cleanup(&po);
         cleanup(&ps);
+    }
+
+    // ---------- ก่อนปล่อย 2.0.9: PP-11, PP-12, PP-23 ----------
+    fn close_active(db: &Db) -> Shift {
+        let id = db.get_active_shift().unwrap().unwrap().id;
+        db.close_shift(CloseShiftInput { shift_id: id, actual_cash: None, note: None }).unwrap()
+    }
+
+    #[test]
+    fn void_after_shift_close_is_refunded_in_current_shift() {
+        let (db, path) = temp_db();
+        login(&db, "owner1", "owner");
+        let pid = add_test_product(&db, "Box", 10.0, "", 10);
+        let sale = cash_sale(&db, &pid, 2).unwrap();
+        let old = close_active(&db);
+        cash_sale(&db, &pid, 5).unwrap();
+        db.void_sale(&sale.id, "").unwrap();
+
+        let cur = db.get_active_shift().unwrap().unwrap();
+        assert_eq!((cur.cash_sales, cur.total_sales, cur.expected_cash), (30.0, 30.0, 30.0));
+        assert_eq!((cur.bill_count, cur.void_count), (1, 1));
+        assert!(cur.note.contains(&sale.receipt_no), "{}", cur.note);
+        let closed = close_active(&db);
+        assert_eq!((closed.cash_sales, closed.expected_cash), (30.0, 30.0));
+        let after = db.list_shifts(10).unwrap().into_iter().find(|s| s.id == old.id).unwrap();
+        assert_eq!((after.total_sales, after.void_count), (20.0, 0));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn void_with_no_open_shift_opens_one_for_the_refund() {
+        let (db, path) = temp_db();
+        login(&db, "owner1", "owner");
+        let pid = add_test_product(&db, "Box", 10.0, "", 10);
+        let sale = cash_sale(&db, &pid, 2).unwrap();
+        close_active(&db);
+        db.void_sale(&sale.id, "").unwrap();
+        assert_eq!(db.get_active_shift().unwrap().expect("refund shift").cash_sales, -20.0);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn void_inside_its_own_open_shift_is_not_refunded_twice() {
+        let (db, path) = temp_db();
+        login(&db, "owner1", "owner");
+        let pid = add_test_product(&db, "Box", 10.0, "", 10);
+        let sale = cash_sale(&db, &pid, 2).unwrap();
+        db.void_sale(&sale.id, "").unwrap();
+        let sh = db.get_active_shift().unwrap().unwrap();
+        assert_eq!((sh.cash_sales, sh.bill_count, sh.void_count), (0.0, 0, 1));
+        assert_eq!(sh.note, "");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn refund_shift_reaches_other_devices() {
+        let (a, pa) = temp_db();
+        let (b, pb) = temp_db();
+        login(&a, "owner1", "owner");
+        let pid = add_test_product(&a, "Box", 10.0, "", 10);
+        let sale = cash_sale(&a, &pid, 2).unwrap();
+        close_active(&a);
+        transfer(&a, &b);
+        a.void_sale(&sale.id, "").unwrap();
+        transfer(&a, &b);
+        let id = a.get_active_shift().unwrap().unwrap().id;
+        let seen = b.list_shifts(10).unwrap().into_iter().find(|s| s.id == id).unwrap();
+        assert_eq!(seen.cash_sales, -20.0);
+        cleanup(&pa);
+        cleanup(&pb);
+    }
+
+    #[test]
+    fn deleted_product_cannot_be_sold() {
+        let (db, path) = temp_db();
+        let pid = add_test_product(&db, "Box", 10.0, "", 10);
+        db.delete_product(&pid).unwrap();
+        assert!(cash_sale(&db, &pid, 1).is_err());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn upgrade_from_old_app_fetches_category_and_image_again() {
+        let (mut db, path) = temp_db();
+        let pid = add_test_product(&db, "Box", 10.0, "", 10);
+        db.set_cursor("products", 500).unwrap();
+        db.set_cursor("sales", 700).unwrap();
+        db.conn.pragma_update(None, "user_version", 6).unwrap();
+        db.migrate().unwrap();
+        assert_eq!((db.get_cursor("products"), db.get_cursor("sales")), (0, 700));
+
+        let mut row = db.take_pending(200).unwrap().changes["products"][0].clone();
+        row["category"] = json!("A");
+        row["image"] = json!("IMG");
+        let changes = json!({ "products": [row] });
+        db.apply_pulled(changes.as_object().unwrap()).unwrap();
+        let p = db.list_products(true).unwrap().into_iter().find(|p| p.id == pid).unwrap();
+        assert_eq!((p.category.as_str(), p.image.as_str()), ("A", "IMG"));
+        cleanup(&path);
     }
 }
