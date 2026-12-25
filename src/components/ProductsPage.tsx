@@ -1,6 +1,7 @@
 import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
-import { ChevronDown, Download, ImagePlus, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { ChevronDown, Crop, Download, ImagePlus, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
+import { ImageCropDialog } from '@/components/ImageCropDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -19,36 +20,6 @@ import { int, money, sortProducts, todayStr } from '@/lib/format';
 import type { Product } from '@/types';
 
 const UNIT_PRESETS = ['ชิ้น', 'อัน', 'กล่อง', 'แพ็ค', 'ขวด', 'แก้ว', 'ซอง', 'ใบ', 'ม้วน', 'กก.'];
-
-function resizeImageToDataUrl(file: File, maxSide = 320): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('อ่านไฟล์รูปไม่สำเร็จ'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('ไฟล์นี้ไม่ใช่รูปภาพที่รองรับ'));
-      img.onload = () => {
-        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('ย่อรูปไม่สำเร็จ'));
-          return;
-        }
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, w, h);
-        ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL('image/jpeg', 0.8));
-      };
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
-  });
-}
 
 interface ProductFormState {
   id?: string;
@@ -198,6 +169,7 @@ export function ProductsPage({
 }: ProductsPageProps) {
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState<ProductFormState | null>(null);
+  const [cropSrc, setCropSrc] = useState('');
   const [busy, setBusy] = useState(false);
 
   const nameOptions = useMemo(
@@ -244,7 +216,7 @@ export function ProductsPage({
     });
   }
 
-  async function handleImagePick(e: ChangeEvent<HTMLInputElement>) {
+  function handleImagePick(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !editing) return;
@@ -252,12 +224,12 @@ export function ProductsPage({
       toast.error('ไฟล์รูปต้องมีขนาดไม่เกิน 10 MB');
       return;
     }
-    try {
-      const dataUrl = await resizeImageToDataUrl(file, 320);
-      setEditing((prev) => (prev ? { ...prev, image: dataUrl } : prev));
-    } catch (err) {
-      toast.error(String(err));
-    }
+    setCropSrc(URL.createObjectURL(file));
+  }
+
+  function closeCrop() {
+    if (cropSrc.startsWith('blob:')) URL.revokeObjectURL(cropSrc);
+    setCropSrc('');
   }
 
   async function handleSave(e: FormEvent) {
@@ -587,11 +559,11 @@ export function ProductsPage({
               {/* Product Image Picker */}
               <div className="flex items-center gap-3">
                 {editing.image ? (
-                  <div className="relative h-16 w-16 shrink-0">
+                  <div className="relative h-16 w-24 shrink-0">
                     <img
                       src={editing.image}
                       alt="รูปสินค้า"
-                      className="h-16 w-16 rounded-xl border border-slate-200 object-cover bg-slate-50"
+                      className="h-16 w-24 rounded-xl border border-slate-200 object-cover bg-slate-50"
                     />
                     <button
                       type="button"
@@ -603,7 +575,7 @@ export function ProductsPage({
                     </button>
                   </div>
                 ) : (
-                  <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 text-slate-400">
+                  <div className="flex h-16 w-24 shrink-0 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 text-slate-400">
                     <ImagePlus className="h-6 w-6" />
                   </div>
                 )}
@@ -615,6 +587,17 @@ export function ProductsPage({
                     onChange={handleImagePick}
                     className="h-9 text-xs"
                   />
+                  {editing.image && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setCropSrc(editing.image)}
+                    >
+                      <Crop className="h-3.5 w-3.5" />
+                      ปรับตำแหน่ง
+                    </Button>
+                  )}
                 </div>
               </div>
 
@@ -707,6 +690,16 @@ export function ProductsPage({
                 </Button>
               </div>
             </form>
+          )}
+          {cropSrc && (
+            <ImageCropDialog
+              src={cropSrc}
+              onCancel={closeCrop}
+              onDone={(image) => {
+                setEditing((prev) => (prev ? { ...prev, image } : prev));
+                closeCrop();
+              }}
+            />
           )}
         </DialogContent>
       </Dialog>
