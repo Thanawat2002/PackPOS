@@ -1054,7 +1054,7 @@ export function PosPage({
                     src={p.image}
                     alt={p.name}
                     loading="lazy"
-                    className="mb-2 h-24 w-full rounded-xl bg-slate-50 object-cover"
+                    className="mb-2 aspect-[3/2] w-full rounded-xl bg-slate-50 object-cover"
                   />
                 )}
 
