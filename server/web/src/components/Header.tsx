@@ -243,9 +243,9 @@ export function Header({
               type="password"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="รหัสผ่านใหม่ (อย่างน้อย 8 ตัว)"
+              placeholder="รหัสผ่านใหม่ (อย่างน้อย 6 ตัว)"
               autoComplete="new-password"
-              minLength={8}
+              minLength={6}
               required
             />
             <Input
@@ -254,7 +254,7 @@ export function Header({
               onChange={(e) => setNewPassword2(e.target.value)}
               placeholder="พิมพ์รหัสผ่านใหม่อีกครั้ง"
               autoComplete="new-password"
-              minLength={8}
+              minLength={6}
               required
             />
             {pwErr && <div className="text-sm text-red-700">{pwErr}</div>}

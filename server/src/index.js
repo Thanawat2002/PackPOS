@@ -611,7 +611,7 @@ async function adminChangePassword(req, env, who) {
   const body = await req.json().catch(() => ({}));
   const oldPw = String(body.old_password || '');
   const newPw = String(body.new_password || '');
-  if (newPw.length < 8) return fail(400, 'รหัสผ่านใหม่ต้องยาวอย่างน้อย 8 ตัว');
+  if (newPw.length < 6) return fail(400, 'รหัสผ่านใหม่ต้องยาวอย่างน้อย 6 ตัว');
   const user = await env.DB.prepare('SELECT pass_hash FROM admin_users WHERE username = ?').bind(who.username).first();
   if (!user || !(await verifyPassword(oldPw, user.pass_hash))) return fail(400, 'รหัสผ่านเดิมไม่ถูกต้อง');
   const now = new Date().toISOString();
@@ -674,7 +674,7 @@ async function validateAccount(env, body) {
   const username = String(body.username || '').trim().toLowerCase();
   const password = String(body.password || '');
   if (!USERNAME_RE.test(username)) return fail(400, 'username ใช้ a-z 0-9 _ . - ยาว 3-32 ตัว');
-  if (password.length < 8) return fail(400, 'รหัสผ่านต้องยาวอย่างน้อย 8 ตัว');
+  if (password.length < 6) return fail(400, 'รหัสผ่านต้องยาวอย่างน้อย 6 ตัว');
   if (await env.DB.prepare('SELECT 1 FROM admin_users WHERE username = ?').bind(username).first()) {
     return fail(409, `username ${username} มีอยู่แล้ว`);
   }
@@ -816,7 +816,7 @@ async function adminResetAccountPassword(req, env, username) {
   if (!(await shopAccount(env, username))) return fail(404, 'ไม่พบบัญชีสาขานี้');
   const body = await req.json().catch(() => ({}));
   const password = String(body.password || '');
-  if (password.length < 8) return fail(400, 'รหัสผ่านต้องยาวอย่างน้อย 8 ตัว');
+  if (password.length < 6) return fail(400, 'รหัสผ่านต้องยาวอย่างน้อย 6 ตัว');
   await env.DB.prepare('UPDATE admin_users SET pass_hash = ?, failed_count = 0, locked_until = NULL, updated_at = ? WHERE username = ?')
     .bind(await hashPassword(password), new Date().toISOString(), username).run();
   return json({ ok: true });
@@ -928,7 +928,7 @@ async function resetStaffPassword(req, env, who, username) {
   if (!(await ownedStaffAccount(env, who, username))) return fail(404, 'ไม่พบบัญชีพนักงานนี้');
   const body = await req.json().catch(() => ({}));
   const password = String(body.password || '');
-  if (password.length < 8) return fail(400, 'รหัสผ่านต้องยาวอย่างน้อย 8 ตัว');
+  if (password.length < 6) return fail(400, 'รหัสผ่านต้องยาวอย่างน้อย 6 ตัว');
   await env.DB.prepare('UPDATE admin_users SET pass_hash = ?, failed_count = 0, locked_until = NULL, updated_at = ? WHERE username = ?')
     .bind(await hashPassword(password), new Date().toISOString(), username).run();
   return json({ ok: true });

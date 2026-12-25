@@ -300,13 +300,13 @@ export function StaffPage({ api, ownerShops, activeShop }: StaffPageProps) {
                 />
               </label>
               <label className="grid gap-1 text-xs font-medium text-slate-600">
-                รหัสผ่าน (อย่างน้อย 8 ตัว)
+                รหัสผ่าน (อย่างน้อย 6 ตัว)
                 <Input
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required
-                  minLength={8}
+                  minLength={6}
                   autoComplete="new-password"
                   className="w-48"
                 />
@@ -374,8 +374,8 @@ export function StaffPage({ api, ownerShops, activeShop }: StaffPageProps) {
               type="password"
               value={resetPass}
               onChange={(e) => setResetPass(e.target.value)}
-              placeholder="รหัสผ่านใหม่ (อย่างน้อย 8 ตัว)"
-              minLength={8}
+              placeholder="รหัสผ่านใหม่ (อย่างน้อย 6 ตัว)"
+              minLength={6}
               autoComplete="new-password"
               required
             />

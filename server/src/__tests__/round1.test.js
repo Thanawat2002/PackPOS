@@ -404,3 +404,19 @@ describe('PP-15 index และ migration 013', () => {
     expect(row('SELECT void_shift_id FROM sales').void_shift_id).toBe('x');
   });
 });
+
+describe('ความยาวรหัสผ่านขั้นต่ำ 6 ตัว', () => {
+  const short = 'abc12';
+  const min = 'abc123';
+
+  for (const [name, method, path, token, body] of [
+    ['แอดมินตั้งรหัสให้เจ้าของ', 'POST', '/api/admin/accounts/owner1/password', () => ADMIN, (password) => ({ password })],
+    ['เจ้าของตั้งรหัสให้พนักงาน', 'POST', '/api/admin/staff/staff1/password', () => ownerWeb, (password) => ({ password })],
+    ['เจ้าของสร้างพนักงาน', 'POST', '/api/admin/staff', () => ownerWeb, (password) => ({ shop_codes: ['SM'], username: 'staff2', password })],
+  ]) {
+    test(name, async () => {
+      expect((await call(method, path, { token: token(), body: body(short) })).status).toBe(400);
+      expect((await call(method, path, { token: token(), body: body(min) })).status).toBe(200);
+    });
+  }
+});
