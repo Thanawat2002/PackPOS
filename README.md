@@ -86,7 +86,7 @@ bun run tauri:android:dev
 
 ### Building & Releasing
 
-- **Windows (`.exe` NSIS) & Android (`.apk`):** Push a version tag (`v2.x.x` for production release, or `v2.x.x-rc.1` for Pre-release) to trigger `.github/workflows/release-windows.yml` and `.github/workflows/build-android.yml` on GitHub Actions.
+- **Windows (`.exe` NSIS) & Android (`.apk`):** Push a version tag (`v2.x.x` for production release, or `v2.x.x-rc.1` for Pre-release) to trigger `.github/workflows/release-windows.yml` and `.github/workflows/build-android.yml` on GitHub Actions. Both workflows run the full test suite first. The Android build needs the repository secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD` (optional: `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) and fails without them; keep the same key forever, or installed apps cannot be updated.
 - **Sync Server & Web Dashboard:** See [server/README.md](server/README.md) or run `bun run --cwd server deploy`.
 
 ### Data Storage & Backup
@@ -159,7 +159,7 @@ bun run tauri:ios:dev --open --host
 
 ### การ Build & ปล่อยเวอร์ชันใหม่
 
-- **Windows (`.exe`) & Android (`.apk`):** สร้างและ push tag `v2.x.x` (หรือ `v2.x.x-rc.1` สำหรับ Pre-release) ระบบ GitHub Actions จะ build และอัปโหลดขึ้น GitHub Releases ให้อัตโนมัติ
+- **Windows (`.exe`) & Android (`.apk`):** สร้างและ push tag `v2.x.x` (หรือ `v2.x.x-rc.1` สำหรับ Pre-release) ระบบ GitHub Actions จะ build และอัปโหลดขึ้น GitHub Releases ให้อัตโนมัติ ทั้งสอง workflow จะรัน test ให้ผ่านก่อน build ส่วน Android ต้องตั้ง secret `ANDROID_KEYSTORE_BASE64` และ `ANDROID_KEYSTORE_PASSWORD` ก่อน (`ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` ไม่บังคับ) และต้องใช้คีย์เดิมตลอด ไม่งั้นเครื่องที่ติดตั้งแล้วจะอัปเดตทับไม่ได้
 - **Deploy Server & หน้าเว็บ:** ดูรายละเอียดที่ [server/README.md](server/README.md) หรือรัน `bun run --cwd server deploy`
 
 ### ที่เก็บข้อมูลและการสำรองข้อมูล

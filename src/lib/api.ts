@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { confirm, open, save } from '@tauri-apps/plugin-dialog';
+import { confirm } from '@tauri-apps/plugin-dialog';
+import { createImageLoader } from '@/lib/images';
 import type {
   DailyReportData,
   LicenseStatus,
@@ -16,8 +17,12 @@ import type {
   SyncStatus,
 } from '@/types';
 
+const withImages = createImageLoader((ids) =>
+  invoke<Record<string, string>>('product_images', { ids })
+);
+
 export const api = {
-  listProducts: (all = false) => invoke<Product[]>('list_products', { all }),
+  listProducts: (all = false) => invoke<Product[]>('list_products', { all }).then(withImages),
   saveProduct: (product: SaveProductInput) => invoke<string>('save_product', { product }),
   setProductActive: (id: string, active: boolean) =>
     invoke<void>('set_product_active', { id, active }),
@@ -104,35 +109,18 @@ export const api = {
   },
 
   async exportCsv(defaultName: string, headers: string[], rows: (string | number | null | undefined)[][]) {
-    const filePath = await save({
-      defaultPath: defaultName,
-      filters: [{ name: 'CSV (Excel)', extensions: ['csv'] }],
-    });
-    if (!filePath) return null;
     const csvCell = (v: string | number | null | undefined) => {
       const s = String(v ?? '');
       return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const body = [headers, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
-    return invoke<string>('write_text_file', { path: filePath, content: '\uFEFF' + body });
+    return invoke<string | null>('save_csv', { defaultName, content: '\uFEFF' + body });
   },
 
   async backupDb() {
     const stamp = new Date().toLocaleString('sv-SE').slice(0, 16).replace(/[: ]/g, '-');
-    const dest = await save({
-      defaultPath: `packpos-backup-${stamp}.db`,
-      filters: [{ name: 'SQLite', extensions: ['db'] }],
-    });
-    if (!dest) return null;
-    return invoke<string>('db_backup', { dest });
+    return invoke<string | null>('db_backup', { defaultName: `packpos-backup-${stamp}.db` });
   },
 
-  async restoreDb() {
-    const src = await open({
-      multiple: false,
-      filters: [{ name: 'SQLite', extensions: ['db'] }],
-    });
-    if (!src || Array.isArray(src)) return null;
-    return invoke<string>('db_restore', { src });
-  },
+  restoreDb: () => invoke<string | null>('db_restore'),
 };

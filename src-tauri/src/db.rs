@@ -219,7 +219,8 @@ pub struct Product {
     pub stock_qty: i64,
     pub barcode: String,
     pub category: String,
-    pub image: String,
+    /// ตัวรูปโหลดแยกด้วย `product_images`
+    pub has_image: bool,
     pub updated_at: String,
 }
 
@@ -762,9 +763,9 @@ impl Db {
     // ---------- products ----------
     pub fn list_products(&self, include_inactive: bool) -> Result<Vec<Product>, String> {
         let sql = if include_inactive {
-            "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,category,image,updated_at FROM products WHERE active >= 0 ORDER BY name, size"
+            "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,category,image != '',updated_at FROM products WHERE active >= 0 ORDER BY name, size"
         } else {
-            "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,category,image,updated_at FROM products WHERE active = 1 ORDER BY name, size"
+            "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,category,image != '',updated_at FROM products WHERE active = 1 ORDER BY name, size"
         };
         let mut stmt = self.conn.prepare(sql).map_err(|e| e.to_string())?;
         let rows = stmt
@@ -781,12 +782,29 @@ impl Db {
                     stock_qty: r.get(8)?,
                     barcode: r.get(9)?,
                     category: r.get(10)?,
-                    image: r.get(11)?,
+                    has_image: r.get(11)?,
                     updated_at: r.get(12)?,
                 })
             })
             .map_err(|e| e.to_string())?;
         Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    /// รูปของสินค้าที่ขอ เฉพาะตัวที่มีรูป
+    pub fn product_images(&self, ids: &[String]) -> Result<HashMap<String, String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT image FROM products WHERE id = ?1 AND image != ''")
+            .map_err(|e| e.to_string())?;
+        let mut out = HashMap::new();
+        for id in ids {
+            let image: Option<String> =
+                stmt.query_row([id], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+            if let Some(image) = image {
+                out.insert(id.clone(), image);
+            }
+        }
+        Ok(out)
     }
 
     pub fn save_product(&self, p: SaveProductInput) -> Result<String, String> {
@@ -1133,7 +1151,7 @@ impl Db {
             let p: Product = self
                 .conn
                 .query_row(
-                    "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,category,image,updated_at FROM products WHERE id = ?1",
+                    "SELECT id,name,size,unit,price,sort_order,min_qty,active,stock_qty,barcode,category,image != '',updated_at FROM products WHERE id = ?1",
                     [&pid],
                     |r| {
                         Ok(Product {
@@ -1148,7 +1166,7 @@ impl Db {
                             stock_qty: r.get(8)?,
                             barcode: r.get(9)?,
                             category: r.get(10)?,
-                            image: r.get(11)?,
+                            has_image: r.get(11)?,
                             updated_at: r.get(12)?,
                         })
                     },
@@ -2650,15 +2668,19 @@ impl Db {
 
     fn apply_pulled_in_tx(&self, changes: &Map<String, Value>) -> Result<bool, String> {
         let mut any = false;
+        // แถวที่เครื่องนี้ส่งขึ้นไปเองจะถูกดึงกลับมาด้วย นับเฉพาะแถวที่ทำให้ข้อมูลเปลี่ยนจริง
+        let mut changed = false;
         if let Some(arr) = changes.get("products").and_then(|v| v.as_array()) {
             for r in arr {
                 any = true;
-                self.conn
+                changed |= self.conn
                     .execute(
                         "INSERT INTO products (id,name,size,unit,price,sort_order,min_qty,active,barcode,category,image,updated_at)
                          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
                          ON CONFLICT(id) DO UPDATE SET name=excluded.name,size=excluded.size,unit=excluded.unit,price=excluded.price,sort_order=excluded.sort_order,min_qty=excluded.min_qty,active=excluded.active,barcode=excluded.barcode,category=excluded.category,image=excluded.image,updated_at=excluded.updated_at
-                         WHERE excluded.updated_at >= products.updated_at",
+                         WHERE excluded.updated_at >= products.updated_at
+                           AND (excluded.name,excluded.size,excluded.unit,excluded.price,excluded.sort_order,excluded.min_qty,excluded.active,excluded.barcode,excluded.category,excluded.image,excluded.updated_at)
+                            IS NOT (products.name,products.size,products.unit,products.price,products.sort_order,products.min_qty,products.active,products.barcode,products.category,products.image,products.updated_at)",
                         params![
                             r["id"].as_str().unwrap_or(""),
                             r["name"].as_str().unwrap_or(""),
@@ -2674,13 +2696,13 @@ impl Db {
                             r["updated_at"].as_str().unwrap_or(""),
                         ],
                     )
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| e.to_string())? > 0;
             }
         }
         if let Some(arr) = changes.get("shop_settings").and_then(|v| v.as_array()) {
             for r in arr {
                 any = true;
-                self.conn
+                changed |= self.conn
                     .execute(
                         "INSERT INTO shop_settings (shop_id,key,value,updated_at) VALUES (?1,?2,?3,?4)
                          ON CONFLICT(shop_id,key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at
@@ -2692,13 +2714,13 @@ impl Db {
                             r["updated_at"].as_str().unwrap_or(""),
                         ],
                     )
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| e.to_string())? > 0;
             }
         }
         if let Some(arr) = changes.get("sales").and_then(|v| v.as_array()) {
             for r in arr {
                 any = true;
-                self.conn
+                changed |= self.conn
                     .execute(
                         "INSERT INTO sales (id,shop_id,receipt_no,total,discount,note,paid,change,payment,cash_amount,transfer_amount,status,void_reason,voided_at,staff,shift_id,created_at,updated_at,void_shift_id)
                          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
@@ -2726,13 +2748,13 @@ impl Db {
                             r["void_shift_id"].as_str().unwrap_or(""),
                         ],
                     )
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| e.to_string())? > 0;
             }
         }
         if let Some(arr) = changes.get("shifts").and_then(|v| v.as_array()) {
             for r in arr {
                 any = true;
-                self.conn
+                changed |= self.conn
                     .execute(
                         "INSERT INTO shifts (id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at)
                          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
@@ -2760,13 +2782,13 @@ impl Db {
                             r["updated_at"].as_str().unwrap_or(""),
                         ],
                     )
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| e.to_string())? > 0;
             }
         }
         if let Some(arr) = changes.get("sale_items").and_then(|v| v.as_array()) {
             for r in arr {
                 any = true;
-                self.conn
+                changed |= self.conn
                     .execute(
                         "INSERT OR IGNORE INTO sale_items (id,shop_id,sale_id,product_id,name,size,unit,price,qty,subtotal,created_at)
                          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
@@ -2784,13 +2806,13 @@ impl Db {
                             r["created_at"].as_str().unwrap_or(""),
                         ],
                     )
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| e.to_string())? > 0;
             }
         }
         if let Some(arr) = changes.get("movements").and_then(|v| v.as_array()) {
             for r in arr {
                 any = true;
-                self.conn
+                changed |= self.conn
                     .execute(
                         "INSERT OR IGNORE INTO movements (id,shop_id,doc_no,type,product_id,qty,balance_after,person,note,sale_id,created_at)
                          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
@@ -2808,13 +2830,13 @@ impl Db {
                             r["created_at"].as_str().unwrap_or(""),
                         ],
                     )
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| e.to_string())? > 0;
             }
         }
         if any {
             self.recompute_stock()?;
         }
-        Ok(any)
+        Ok(changed)
     }
 
     pub fn get_cursor(&self, tbl: &str) -> i64 {
@@ -2885,7 +2907,7 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].name, "Coke");
         assert_eq!(list[0].category, "เครื่องดื่ม");
-        assert_eq!(list[0].image, "data:image/jpeg;base64,/9j/test");
+        assert_eq!(db.product_images(&[pid.clone()]).unwrap()[&pid], "data:image/jpeg;base64,/9j/test");
         assert_eq!(list[0].stock_qty, 10);
 
         db.set_product_active(&pid, false).unwrap();
@@ -3247,7 +3269,7 @@ mod tests {
         let prods2 = db2.list_products(true).unwrap();
         assert_eq!(prods2.len(), 1);
         assert_eq!(prods2[0].category, "เครื่องดื่ม");
-        assert_eq!(prods2[0].image, "data:image/jpeg;base64,/9j/test");
+        assert_eq!(db2.product_images(&[prods2[0].id.clone()]).unwrap()[&prods2[0].id], "data:image/jpeg;base64,/9j/test");
         assert_eq!(prods2[0].stock_qty, 3);
 
         let sales2 = db2.list_sales(&SalesFilter::default()).unwrap();
@@ -3362,7 +3384,7 @@ mod tests {
         assert_eq!(prods.len(), 1);
         assert_eq!(prods[0].name, "กล่อง");
         assert_eq!(prods[0].category, "");
-        assert_eq!(prods[0].image, "");
+        assert!(!prods[0].has_image);
 
         let sales = db.list_sales(&SalesFilter::default()).unwrap();
         assert_eq!(sales.len(), 1);
@@ -3888,7 +3910,41 @@ mod tests {
         let changes = json!({ "products": [row] });
         db.apply_pulled(changes.as_object().unwrap()).unwrap();
         let p = db.list_products(true).unwrap().into_iter().find(|p| p.id == pid).unwrap();
-        assert_eq!((p.category.as_str(), p.image.as_str()), ("A", "IMG"));
+        assert_eq!((p.category.as_str(), db.product_images(&[pid.clone()]).unwrap()[&pid].as_str()), ("A", "IMG"));
         cleanup(&path);
+    }
+
+    #[test]
+    fn product_list_leaves_images_out_and_they_load_by_id() {
+        let (db, path) = temp_db();
+        let with = add_test_product(&db, "A", 10.0, "", 0);
+        let without = add_test_product(&db, "B", 10.0, "", 0);
+        db.conn.execute("UPDATE products SET image = '' WHERE id = ?1", [&without]).unwrap();
+
+        let list = db.list_products(true).unwrap();
+        assert!(!serde_json::to_string(&list).unwrap().contains("base64"));
+        assert!(list.iter().find(|p| p.id == with).unwrap().has_image);
+        assert!(!list.iter().find(|p| p.id == without).unwrap().has_image);
+
+        let images = db.product_images(&[with.clone(), without, "missing".into()]).unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[&with], "data:image/jpeg;base64,/9j/test");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn pulling_back_own_rows_is_not_a_change() {
+        let (a, pa) = temp_db();
+        let (b, pb) = temp_db();
+        let pid = add_test_product(&a, "A", 10.0, "", 5);
+        cash_sale(&a, &pid, 1).unwrap();
+        let changes = a.take_pending(500).unwrap().changes;
+
+        assert!(!a.apply_pulled(&changes).unwrap(), "แถวของเครื่องตัวเองไม่ควรทำให้หน้าจอโหลดใหม่");
+        assert!(b.apply_pulled(&changes).unwrap());
+        assert_eq!(stock_of(&b, &pid), 4);
+        assert!(!b.apply_pulled(&changes).unwrap());
+        cleanup(&pa);
+        cleanup(&pb);
     }
 }

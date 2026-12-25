@@ -6,6 +6,6 @@
   "platforms": ["linux", "macOS", "windows", "android", "iOS"],
   "permissions": [
     "core:default",
-    "dialog:default"
+    "dialog:allow-message"
   ]
 }
