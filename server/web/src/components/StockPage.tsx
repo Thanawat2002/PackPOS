@@ -28,6 +28,7 @@ interface StockMovementRow extends ShiftMovement {
   shop_id: string;
   shop_code?: string;
   shop_name?: string;
+  can_reverse?: 0 | 1; // 0 = ถูกกลับยอดแล้ว หรือเป็นรายการกลับยอดเอง
 }
 
 interface StockPageProps {
@@ -83,12 +84,14 @@ export function StockPage({ api, shops, forcedShopId, ensureShops }: StockPagePr
 
   async function handleDeleteMovement(m: StockMovementRow) {
     const label = `${MOVE_LABEL[m.type] || m.type} ${m.name} ${m.size || ''} (${m.qty > 0 ? `+${m.qty}` : m.qty} ${m.unit})`;
-    if (!window.confirm(`ลบความเคลื่อนไหว "${m.doc_no}" (${label})?`)) {
+    if (!window.confirm(
+        `กลับยอดรายการ "${m.doc_no}" (${label})?\nระบบจะเพิ่มรายการปรับสต๊อกหักล้างกัน และส่งไปทุกเครื่องเมื่อซิงค์`
+      )) {
       return;
     }
     try {
       await api(`/movements/${encodeURIComponent(m.id)}`, { method: 'DELETE' });
-      toast.success(`ลบรายการ ${m.doc_no} แล้ว`);
+      toast.success(`กลับยอดรายการ ${m.doc_no} แล้ว`);
       await load();
     } catch {
       // handled by api()
@@ -345,15 +348,17 @@ export function StockPage({ api, shops, forcedShopId, ensureShops }: StockPagePr
                         {[m.person, m.note].filter(Boolean).join(' · ') || '-'}
                       </TableCell>
                       <TableCell className="text-right">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="text-red-600 hover:bg-red-50 hover:text-red-700"
-                          onClick={() => handleDeleteMovement(m)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          ลบ
-                        </Button>
+                        {m.can_reverse !== 0 && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                            onClick={() => handleDeleteMovement(m)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            กลับยอด
+                          </Button>
+                        )}
                       </TableCell>
                     </TableRow>
                   ))}

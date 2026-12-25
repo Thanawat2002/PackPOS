@@ -40,6 +40,7 @@ const TABLES = {
 
 const MAX_PUSH_ROWS = 500;
 const PULL_LIMIT = 500;
+const MAX_CHUNK_BYTES = 1_000_000; // D1 รับ string ได้ไม่เกิน 2 MB ต่อค่า จึงแบ่งชุดก่อนถึงเพดาน
 const SEQ_SPAN = 100000; // seq = (เลขรอบ push) * SEQ_SPAN + ลำดับแถวในรอบนั้น
 
 const json = (data, status = 200) =>
@@ -76,6 +77,7 @@ function bearer(req) {
 }
 
 // รับได้ 2 แบบ: token ของสาขา (แบบเดิม) หรือกุญแจเครื่องที่ได้จาก /api/device/login
+// เครื่องที่บัญชีผู้เชื่อมถูกลบไปแล้ว ได้สิทธิ์ต่ำสุด (staff) เพื่อให้บิลที่ค้างยังส่งขึ้นมาได้
 async function authShop(req, env) {
   const token = bearer(req);
   if (!token) return null;
@@ -85,7 +87,7 @@ async function authShop(req, env) {
   return env.DB.prepare(
     `SELECT s.id, s.code, s.name, s.plan, s.expires_at, s.max_devices, s.last_seen,
             d.id AS device_id, d.last_seen AS device_last_seen, d.created_by AS device_user,
-            CASE WHEN u.shop_id IS NULL THEN 'admin' WHEN u.parent_username != '' THEN 'staff' ELSE 'owner' END AS device_role
+            CASE WHEN u.username IS NULL THEN 'staff' WHEN u.shop_id IS NULL THEN 'admin' WHEN u.parent_username != '' THEN 'staff' ELSE 'owner' END AS device_role
      FROM devices d
      JOIN shops s ON s.id = d.shop_id
      LEFT JOIN admin_users u ON u.username = d.created_by
@@ -147,27 +149,121 @@ async function touchShop(req, env, shop) {
  * - append: มีอยู่แล้วไม่แตะ
  */
 const COL_DEFAULT_SQL = { discount: '0', note: "''", barcode: "''", category: "''", image: "''", shift_id: "''", cash_amount: '0', transfer_amount: '0' };
-function upsertSql(name) {
+const NEXT_SEQ = `(SELECT v FROM counter WHERE k = 'seq') * ${SEQ_SPAN}`;
+
+// ?1 = แถว (JSON), ?2 = shop_id, ?3 = ลำดับของแถวแรกในชุดนี้ (seq ต้องไม่ซ้ำเมื่อแบ่งหลายชุด)
+function insertSql(name, where = 'true') {
   const t = TABLES[name];
   const select = t.cols.map((c) => {
     if (c === 'shop_id') return '?2';
     const ex = `json_extract(value, '$.${c}')`;
     return c in COL_DEFAULT_SQL ? `COALESCE(${ex}, ${COL_DEFAULT_SQL[c]})` : ex;
   });
-  const seqExpr = `(SELECT v FROM counter WHERE k = 'seq') * ${SEQ_SPAN} + CAST(key AS INTEGER)`;
-  let sql = `INSERT INTO ${name} (${t.cols.join(', ')}, seq)
-    SELECT ${select.join(', ')}, ${seqExpr} FROM json_each(?1) WHERE true`;
-  if (t.mode === 'append') return `${sql} ON CONFLICT DO NOTHING`;
+  return `INSERT INTO ${name} (${t.cols.join(', ')}, seq)
+    SELECT ${select.join(', ')}, ${NEXT_SEQ} + ?3 + CAST(key AS INTEGER) FROM json_each(?1) WHERE ${where}`;
+}
+
+function upsertSql(name) {
+  const t = TABLES[name];
+  if (t.mode === 'append') return `${insertSql(name)} ON CONFLICT DO NOTHING`;
   const set = t.cols.filter((c) => !t.key.includes(c)).map((c) => `${c} = excluded.${c}`);
-  const sameShop = t.scoped ? ` AND ${name}.shop_id = excluded.shop_id` : '';
-  return `${sql} ON CONFLICT(${t.key.join(', ')}) DO UPDATE SET ${set.join(', ')}, seq = excluded.seq
-    WHERE excluded.updated_at > ${name}.updated_at${sameShop}`;
+  return `${insertSql(name)} ON CONFLICT(${t.key.join(', ')}) DO UPDATE SET ${set.join(', ')}, seq = excluded.seq
+    WHERE excluded.updated_at > ${name}.updated_at AND ${name}.shop_id = excluded.shop_id`;
+}
+
+// แบ่งแถวเป็นชุดตามขนาด byte แล้วสร้างคำสั่งละชุด
+function chunkedStmts(env, sql, rows, shopId) {
+  const enc = new TextEncoder();
+  const stmts = [];
+  let chunk = [];
+  let bytes = 0;
+  let offset = 0;
+  const flush = () => {
+    if (!chunk.length) return;
+    stmts.push(env.DB.prepare(sql).bind(`[${chunk.join(',')}]`, shopId, offset));
+    offset += chunk.length;
+    chunk = [];
+    bytes = 0;
+  };
+  for (const r of rows) {
+    const text = JSON.stringify(r);
+    const size = enc.encode(text).length + 1;
+    if (bytes + size > MAX_CHUNK_BYTES) flush();
+    chunk.push(text);
+    bytes += size;
+  }
+  flush();
+  return stmts;
+}
+
+// ---------- สิทธิ์ของ staff ใน push ----------
+// staff เพิ่มบิล กะ รับเข้า และเบิกออกได้ แต่แก้สินค้า ตั้งค่าร้าน ยกเลิกบิล หรือปรับยอดไม่ได้
+// แถวต้องห้ามถูกข้ามโดยไม่ตอบ error (ไม่งั้นคิวของเครื่องจะค้าง) แล้วส่งค่าที่ถูกต้องกลับไปทับตอน pull
+const STAFF_MOVEMENT_TYPES = ['IN', 'OUT', 'SALE', 'VOID'];
+const MAX_CLOCK_SKEW_MS = 10 * 60_000;
+
+// ค่าเริ่มต้นต้องตรงกับ SHOP_DEFAULTS ฝั่งโปรแกรม (db.rs)
+const settingDefaults = (shop) => ({
+  shop_name: shop.name, address: '', phone: '', tax_id: '', vat_mode: 'NONE', footer: 'ขอบคุณค่ะ', logo: '',
+  qr_image: '', qr_label: '', promptpay_id: '', show_qr: '1', staff: '[]', categories: '[]',
+});
+
+// เวลาที่ใหม่กว่าแถวที่ถูกปฏิเสธ เพื่อให้เครื่องนั้นยอมรับค่าของ server
+// คืน null ถ้าเวลาที่ส่งมาผิดรูปหรือล้ำหน้าเกินไป ไม่งั้นเจ้าของจะแก้แถวนั้นไม่ได้จนกว่าจะถึงเวลานั้น
+function restampAfter(updatedAt, now) {
+  const t = Date.parse(updatedAt);
+  if (!Number.isFinite(t) || t > now + MAX_CLOCK_SKEW_MS) return null;
+  return new Date(Math.max(now, t + 1)).toISOString();
+}
+
+// ส่งค่าเดิมของ server กลับไปให้ทุกเครื่องใหม่ เฉพาะแถวที่เครื่อง staff แก้มาใหม่กว่า
+function restoreStmts(env, name, rows, shopId, now) {
+  const idCol = TABLES[name].key.at(-1);
+  const marks = rows.map((r) => ({ id: r?.[idCol], sent: r?.updated_at, stamp: restampAfter(r?.updated_at, now) }));
+  const sql = `UPDATE ${name} SET updated_at = j.stamp, seq = ${NEXT_SEQ} + j.i
+    FROM (SELECT ?3 + CAST(key AS INTEGER) AS i, json_extract(value, '$.id') AS id,
+                 json_extract(value, '$.sent') AS sent, json_extract(value, '$.stamp') AS stamp FROM json_each(?1)) AS j
+    WHERE ${name}.shop_id = ?2 AND ${name}.${idCol} = j.id AND j.sent > ${name}.updated_at AND j.stamp IS NOT NULL`;
+  return chunkedStmts(env, sql, marks, shopId);
+}
+
+function staffStmts(env, name, rows, shop) {
+  const now = Date.now();
+  const stampNew = (r) => restampAfter(r.updated_at, now) || new Date(now).toISOString();
+  const addMissing = (list) => chunkedStmts(env, `${insertSql(name)} ON CONFLICT DO NOTHING`, list, shop.id);
+  if (name === 'products') {
+    // สินค้าที่ server ยังไม่มี เก็บไว้แบบปิดขาย ให้เจ้าของตรวจแล้วเปิดเอง
+    return [
+      ...restoreStmts(env, name, rows, shop.id, now),
+      ...addMissing(rows.map((r) => ({ ...r, active: 0, updated_at: stampNew(r) }))),
+    ];
+  }
+  if (name === 'shop_settings') {
+    const defaults = settingDefaults(shop);
+    const known = rows.filter((r) => Object.hasOwn(defaults, r.key));
+    return [
+      ...restoreStmts(env, name, known, shop.id, now),
+      ...addMissing(known.map((r) => ({ key: r.key, value: defaults[r.key], updated_at: stampNew(r) }))),
+    ];
+  }
+  if (name === 'sales') {
+    return [...restoreStmts(env, name, rows, shop.id, now), ...addMissing(rows)];
+  }
+  if (name === 'movements') {
+    // คืนสต๊อกได้เฉพาะบิลที่ server รู้ว่ายกเลิกแล้ว
+    const allowed = rows.filter((r) => STAFF_MOVEMENT_TYPES.includes(r.type));
+    const where = `json_extract(value, '$.type') != 'VOID' OR EXISTS (
+      SELECT 1 FROM sales s WHERE s.id = json_extract(value, '$.sale_id') AND s.shop_id = ?2 AND s.status = 'VOID')`;
+    return chunkedStmts(env, `${insertSql(name, `(${where})`)} ON CONFLICT DO NOTHING`, allowed, shop.id);
+  }
+  return chunkedStmts(env, upsertSql(name), rows, shop.id);
 }
 
 async function push(req, env, shop) {
   const body = await req.json().catch(() => null);
   const changes = body?.changes || {};
-  const names = Object.keys(changes).filter((n) => TABLES[n] && Array.isArray(changes[n]) && changes[n].length);
+  // เรียงตาม TABLES เสมอ: sales ต้องมาก่อน movements เพื่อให้ตรวจสถานะบิลของรายการคืนสต๊อกได้
+  const names = Object.keys(TABLES).filter((n) => Array.isArray(changes[n]) && changes[n].length);
   const total = names.reduce((s, n) => s + changes[n].length, 0);
   if (total > MAX_PUSH_ROWS) return fail(413, `ส่งได้ครั้งละไม่เกิน ${MAX_PUSH_ROWS} แถว`);
   if (!total) return json({ ok: true, accepted: 0 });
@@ -175,9 +271,9 @@ async function push(req, env, shop) {
   // ทุกคำสั่งใน batch ทำเป็น transaction เดียว → seq เรียงต่อกันไม่ข้าม
   const stmts = [env.DB.prepare("UPDATE counter SET v = v + 1 WHERE k = 'seq'")];
   for (const n of names) {
-    const args = [JSON.stringify(changes[n])];
-    if (TABLES[n].scoped) args.push(shop.id);
-    stmts.push(env.DB.prepare(upsertSql(n)).bind(...args));
+    stmts.push(...(shop.device_role === 'staff'
+      ? staffStmts(env, n, changes[n], shop)
+      : chunkedStmts(env, upsertSql(n), changes[n], shop.id)));
   }
   await env.DB.batch(stmts);
   return json({ ok: true, accepted: total });
@@ -265,27 +361,32 @@ async function checkCredentials(env, username, password) {
 
 async function checkCredentialsInner(env, username, password) {
   if (!username || !password) return fail(400, 'กรอก username และ password');
-  const user = await env.DB.prepare('SELECT * FROM admin_users WHERE username = ?').bind(username).first();
   const now = new Date();
-  if (user?.locked_until && new Date(user.locked_until) > now) {
-    const min = Math.ceil((new Date(user.locked_until) - now) / 60000);
-    return fail(429, `ใส่รหัสผิดหลายครั้ง ลองใหม่ใน ${min} นาที`);
+  const nowIso = now.toISOString();
+  const lockIso = new Date(now.getTime() + LOCK_MINUTES * 60000).toISOString();
+  // นับครั้งนี้ก่อนตรวจรหัส ในคำสั่งเดียว → ยิงพร้อมกันกี่ request ก็ตรวจรหัสได้ไม่เกิน MAX_FAILED ครั้ง
+  // (locked_until ที่ยังค้างอยู่ตอนผ่านเงื่อนไขนี้ = หมดเวลาล็อกแล้ว จึงเริ่มนับ 1 ใหม่)
+  const user = await env.DB.prepare(
+    `UPDATE admin_users
+     SET failed_count = CASE WHEN locked_until IS NULL THEN failed_count + 1 ELSE 1 END,
+         locked_until = CASE WHEN locked_until IS NULL AND failed_count + 1 >= ${MAX_FAILED} THEN ?1 END
+     WHERE username = ?2 AND (locked_until IS NULL OR locked_until <= ?3)
+     RETURNING *`
+  ).bind(lockIso, username, nowIso).first();
+  if (!user) {
+    const locked = await env.DB.prepare('SELECT locked_until FROM admin_users WHERE username = ?').bind(username).first();
+    if (locked) {
+      const min = Math.max(1, Math.ceil((new Date(locked.locked_until || lockIso) - now) / 60000));
+      return fail(429, `ใส่รหัสผิดหลายครั้ง ลองใหม่ใน ${min} นาที`);
+    }
   }
   // ถ้าไม่มี user ก็ยังคำนวณ hash เพื่อให้เวลาตอบใกล้เคียงกัน (เดาไม่ได้ว่ามีชื่อนี้ไหม)
   const ok = await verifyPassword(password, user?.pass_hash || DUMMY_HASH);
   if (!user || !ok) {
-    if (user) {
-      const failed = user.failed_count + 1;
-      const lock = failed >= MAX_FAILED ? new Date(now.getTime() + LOCK_MINUTES * 60000).toISOString() : null;
-      await env.DB.prepare('UPDATE admin_users SET failed_count = ?, locked_until = ? WHERE username = ?')
-        .bind(lock ? 0 : failed, lock, username).run();
-      if (lock) return fail(429, `ใส่รหัสผิด ${MAX_FAILED} ครั้ง ล็อก ${LOCK_MINUTES} นาที`);
-    }
+    if (user?.locked_until) return fail(429, `ใส่รหัสผิด ${MAX_FAILED} ครั้ง ล็อก ${LOCK_MINUTES} นาที`);
     return fail(401, 'username หรือ password ไม่ถูกต้อง');
   }
-  if (user.failed_count || user.locked_until) {
-    await env.DB.prepare('UPDATE admin_users SET failed_count = 0, locked_until = NULL WHERE username = ?').bind(username).run();
-  }
+  await env.DB.prepare('UPDATE admin_users SET failed_count = 0, locked_until = NULL WHERE username = ?').bind(username).run();
   return user;
 }
 
@@ -1003,6 +1104,12 @@ async function adminDeleteProduct(env, id, who) {
   return json({ ok: true, id });
 }
 
+// ลบจากเว็บ = เพิ่มรายการกลับยอด ไม่ลบแถวเดิม เพราะเครื่องหน้าร้านรับรู้ได้เฉพาะแถวที่เพิ่มเข้ามา
+// id คงที่ต่อรายการเดิม → กดซ้ำหรือกดพร้อมกันก็กลับยอดครั้งเดียว
+const REVERSAL_PREFIX = 'rev-';
+// created_at ของร้านเป็นเวลาท้องถิ่น (ไทย UTC+7) "YYYY-MM-DD HH:MM:SS"
+const shopLocalNow = () => new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 19).replace('T', ' ');
+
 async function adminListMovements(env, url, who) {
   const scopeIds = resolveScopeIds(who, url.searchParams.get('shop'));
   const sf = inClause('m.shop_id', scopeIds);
@@ -1010,6 +1117,7 @@ async function adminListMovements(env, url, who) {
   const { results } = await env.DB.prepare(
     `SELECT m.id, m.shop_id, s.code AS shop_code, s.name AS shop_name,
             m.doc_no, m.type, m.product_id, m.qty, m.balance_after, m.person, m.note, m.created_at,
+            (m.id NOT LIKE '${REVERSAL_PREFIX}%' AND NOT EXISTS (SELECT 1 FROM movements r WHERE r.id = '${REVERSAL_PREFIX}' || m.id)) AS can_reverse,
             COALESCE(p.name, '') AS name, COALESCE(p.size, '') AS size, COALESCE(p.unit, 'ใบ') AS unit
      FROM movements m
      LEFT JOIN products p ON p.id = m.product_id
@@ -1030,7 +1138,19 @@ async function adminDeleteMovement(env, id, who) {
   if (!['IN', 'OUT', 'ADJUST'].includes(mv.type)) {
     return fail(400, 'ลบได้เฉพาะรายการรับเข้า / เบิกออก / ปรับสต๊อกเท่านั้น (รายการขายให้ยกเลิกที่หน้าบิล)');
   }
-  await env.DB.prepare('DELETE FROM movements WHERE id = ?').bind(id).run();
+  if (id.startsWith(REVERSAL_PREFIX)) return fail(400, 'รายการนี้เป็นการกลับยอด ลบซ้ำไม่ได้');
+  const [, added] = await env.DB.batch([
+    env.DB.prepare("UPDATE counter SET v = v + 1 WHERE k = 'seq'"),
+    env.DB.prepare(
+      `INSERT INTO movements (id, shop_id, doc_no, type, product_id, qty, balance_after, person, note, sale_id, created_at, seq)
+       SELECT '${REVERSAL_PREFIX}' || m.id, m.shop_id, m.doc_no, 'ADJUST', m.product_id, -m.qty,
+              (SELECT SUM(b.qty) FROM movements b WHERE b.shop_id = m.shop_id AND b.product_id = m.product_id) - m.qty,
+              ?, 'กลับยอดรายการ ' || m.doc_no, NULL, ?, ${NEXT_SEQ}
+       FROM movements m WHERE m.id = ?
+       ON CONFLICT DO NOTHING`
+    ).bind(who?.username || 'admin', shopLocalNow(), id),
+  ]);
+  if (!added.meta.changes) return fail(409, 'รายการนี้ถูกกลับยอดไปแล้ว');
   return json({ ok: true, id });
 }
 
@@ -1044,7 +1164,12 @@ async function deviceDeleteMovement(env, id, shop) {
   if (!['IN', 'OUT', 'ADJUST'].includes(mv.type)) {
     return fail(400, 'ลบได้เฉพาะรายการรับเข้า / เบิกออก / ปรับสต๊อกเท่านั้น');
   }
-  await env.DB.prepare('DELETE FROM movements WHERE id = ? AND shop_id = ?').bind(id, shop.id).run();
+  // แอปถึง 2.0.8 ลบแถวในเครื่องตามหลัง จึงยังลบจริงที่นี่ แต่ห้ามลบคู่ที่กลับยอดแล้ว ไม่งั้นยอดถูกหักสองรอบ
+  const r = id.startsWith(REVERSAL_PREFIX) ? null : await env.DB.prepare(
+    `DELETE FROM movements WHERE id = ?1 AND shop_id = ?2
+     AND NOT EXISTS (SELECT 1 FROM movements r WHERE r.id = '${REVERSAL_PREFIX}' || ?1)`
+  ).bind(id, shop.id).run();
+  if (!r?.meta.changes) return fail(409, 'รายการนี้ถูกกลับยอดจากหน้าเว็บแล้ว ไม่ต้องลบซ้ำ');
   return json({ ok: true, id });
 }
 
