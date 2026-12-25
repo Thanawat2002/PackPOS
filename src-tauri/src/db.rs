@@ -2424,3 +2424,550 @@ impl Db {
         self.set_local(&format!("cursor_{tbl}"), &v.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_db() -> (Db, PathBuf) {
+        let path = std::env::temp_dir().join(format!("packpos-test-{}.db", new_uuid()));
+        let db = Db::open(path.clone()).expect("open temp db");
+        db.set_local("shop_id", "shop-test-1").unwrap();
+        db.set_local("shop_code", "BP").unwrap();
+        db.set_local("device_no", "1").unwrap();
+        (db, path)
+    }
+
+    fn cleanup(path: &Path) {
+        for ext in ["", "-wal", "-shm"] {
+            let p = PathBuf::from(format!("{}{ext}", path.display()));
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    fn add_test_product(db: &Db, name: &str, price: f64, category: &str, stock: i64) -> String {
+        let id = db
+            .save_product(SaveProductInput {
+                id: None,
+                name: name.to_string(),
+                size: Some("M".to_string()),
+                unit: Some("ขวด".to_string()),
+                price: Some(price),
+                min_qty: Some(2),
+                sort_order: Some(0),
+                barcode: Some(format!("BC-{name}")),
+                category: Some(category.to_string()),
+                image: Some("data:image/jpeg;base64,/9j/test".to_string()),
+            })
+            .expect("save product");
+        if stock > 0 {
+            db.add_movement(AddMovementInput {
+                kind: "IN".to_string(),
+                product_id: id.clone(),
+                qty: stock,
+                person: Some("tester".to_string()),
+                note: Some("init".to_string()),
+            })
+            .expect("add stock");
+        }
+        id
+    }
+
+    #[test]
+    fn test_product_crud_category_and_image() {
+        let (db, path) = temp_db();
+        let pid = add_test_product(&db, "Coke", 20.0, "เครื่องดื่ม", 10);
+
+        let list = db.list_products(true).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "Coke");
+        assert_eq!(list[0].category, "เครื่องดื่ม");
+        assert_eq!(list[0].image, "data:image/jpeg;base64,/9j/test");
+        assert_eq!(list[0].stock_qty, 10);
+
+        db.set_product_active(&pid, false).unwrap();
+        assert_eq!(db.list_products(false).unwrap().len(), 0);
+        assert_eq!(db.list_products(true).unwrap().len(), 1);
+
+        db.delete_product(&pid).unwrap();
+        assert_eq!(db.list_products(true).unwrap().len(), 0);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_category_crud_rename_delete_and_batch_assign() {
+        let (db, path) = temp_db();
+        let p1 = add_test_product(&db, "Coke", 20.0, "เครื่องดื่ม", 5);
+        let p2 = add_test_product(&db, "Mama", 7.0, "", 5);
+
+        db.save_categories(vec!["เครื่องดื่ม".into(), "ขนม".into()])
+            .unwrap();
+        assert_eq!(db.list_categories(), vec!["เครื่องดื่ม", "ขนม"]);
+
+        // Rename updates all products in category
+        db.rename_category("เครื่องดื่ม", "น้ำดื่ม").unwrap();
+        let prods = db.list_products(true).unwrap();
+        assert_eq!(
+            prods.iter().find(|p| p.id == p1).unwrap().category,
+            "น้ำดื่ม"
+        );
+
+        // Batch assign p1 and p2 into ขนม
+        db.set_category_products("ขนม", vec![p1.clone(), p2.clone()])
+            .unwrap();
+        let prods = db.list_products(true).unwrap();
+        assert_eq!(prods.iter().find(|p| p.id == p1).unwrap().category, "ขนม");
+        assert_eq!(prods.iter().find(|p| p.id == p2).unwrap().category, "ขนม");
+
+        // Delete category clears product category but keeps products
+        db.delete_category("ขนม").unwrap();
+        let prods = db.list_products(true).unwrap();
+        assert_eq!(prods.len(), 2);
+        assert!(prods.iter().all(|p| p.category.is_empty()));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_stock_movements_and_recompute() {
+        let (db, path) = temp_db();
+        let pid = add_test_product(&db, "Water", 10.0, "เครื่องดื่ม", 10);
+
+        let m_out = db
+            .add_movement(AddMovementInput {
+                kind: "OUT".into(),
+                product_id: pid.clone(),
+                qty: 3,
+                person: None,
+                note: None,
+            })
+            .unwrap();
+        assert_eq!(m_out.balance_after, 7);
+
+        let m_adj = db
+            .add_movement(AddMovementInput {
+                kind: "ADJUST".into(),
+                product_id: pid.clone(),
+                qty: 20,
+                person: None,
+                note: None,
+            })
+            .unwrap();
+        assert_eq!(m_adj.balance_after, 20);
+
+        // Delete ADJUST movement -> stock should recompute back to 7
+        db.delete_movement(&m_adj.id).unwrap();
+        let p = db.list_products(true).unwrap().pop().unwrap();
+        assert_eq!(p.stock_qty, 7);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_sales_cash_transfer_mixed_and_void() {
+        let (db, path) = temp_db();
+        let pid = add_test_product(&db, "Drink", 20.0, "เครื่องดื่ม", 10);
+
+        // Out of stock guard
+        let err = db.create_sale(CreateSaleInput {
+            items: vec![CreateSaleItemInput {
+                product_id: pid.clone(),
+                qty: 11,
+            }],
+            payment: Some("CASH".into()),
+            paid: Some(220.0),
+            cash_amount: None,
+            transfer_amount: None,
+            discount: None,
+            note: None,
+            staff: None,
+        });
+        assert!(err.is_err());
+
+        // CASH sale (40 THB, paid 50 -> change 10)
+        let s_cash = db
+            .create_sale(CreateSaleInput {
+                items: vec![CreateSaleItemInput {
+                    product_id: pid.clone(),
+                    qty: 2,
+                }],
+                payment: Some("CASH".into()),
+                paid: Some(50.0),
+                cash_amount: None,
+                transfer_amount: None,
+                discount: None,
+                note: None,
+                staff: Some("ep01".into()),
+            })
+            .unwrap();
+        assert_eq!(s_cash.total, 40.0);
+        assert_eq!(s_cash.change, 10.0);
+        assert_eq!(s_cash.cash_amount, 40.0);
+        assert_eq!(s_cash.transfer_amount, 0.0);
+
+        // TRANSFER sale (20 THB)
+        let s_tr = db
+            .create_sale(CreateSaleInput {
+                items: vec![CreateSaleItemInput {
+                    product_id: pid.clone(),
+                    qty: 1,
+                }],
+                payment: Some("TRANSFER".into()),
+                paid: Some(20.0),
+                cash_amount: None,
+                transfer_amount: None,
+                discount: None,
+                note: None,
+                staff: Some("ep01".into()),
+            })
+            .unwrap();
+        assert_eq!(s_tr.cash_amount, 0.0);
+        assert_eq!(s_tr.transfer_amount, 20.0);
+
+        // MIXED sale (40 THB = 20 cash + 20 transfer)
+        let s_mix = db
+            .create_sale(CreateSaleInput {
+                items: vec![CreateSaleItemInput {
+                    product_id: pid.clone(),
+                    qty: 2,
+                }],
+                payment: Some("MIXED".into()),
+                paid: Some(40.0),
+                cash_amount: Some(20.0),
+                transfer_amount: Some(20.0),
+                discount: None,
+                note: None,
+                staff: Some("ep01".into()),
+            })
+            .unwrap();
+        assert_eq!(s_mix.payment, "MIXED");
+        assert_eq!(s_mix.cash_amount, 20.0);
+        assert_eq!(s_mix.transfer_amount, 20.0);
+        assert_eq!(s_mix.change, 0.0);
+
+        // MIXED invalid transfer >= total rejected
+        assert!(db
+            .create_sale(CreateSaleInput {
+                items: vec![CreateSaleItemInput {
+                    product_id: pid.clone(),
+                    qty: 1,
+                }],
+                payment: Some("MIXED".into()),
+                paid: Some(20.0),
+                cash_amount: Some(0.0),
+                transfer_amount: Some(20.0),
+                discount: None,
+                note: None,
+                staff: None,
+            })
+            .is_err());
+
+        // Summary before void: cash = 40 + 20 = 60, transfer = 20 + 20 = 40, total = 100
+        let sum = db.sales_summary(&SalesFilter::default()).unwrap();
+        assert_eq!(sum.bills, 3);
+        assert_eq!(sum.cash, 60.0);
+        assert_eq!(sum.transfer, 40.0);
+        assert_eq!(sum.total, 100.0);
+
+        // Stock should be 10 - 5 = 5
+        assert_eq!(db.list_products(true).unwrap()[0].stock_qty, 5);
+
+        // Void MIXED sale -> stock restores to 7, summary drops 20 cash & 20 transfer
+        db.void_sale(&s_mix.id, "ลูกค้ายกเลิก").unwrap();
+        assert_eq!(db.list_products(true).unwrap()[0].stock_qty, 7);
+        let sum2 = db.sales_summary(&SalesFilter::default()).unwrap();
+        assert_eq!(sum2.bills, 2);
+        assert_eq!(sum2.voided, 1);
+        assert_eq!(sum2.cash, 40.0);
+        assert_eq!(sum2.transfer, 20.0);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_shift_totals_with_mixed_payment() {
+        let (db, path) = temp_db();
+        let pid = add_test_product(&db, "Snack", 40.0, "ขนม", 10);
+
+        let sh = db
+            .open_shift(OpenShiftInput {
+                staff: "ep01".into(),
+                opening_cash: Some(500.0),
+                note: None,
+            })
+            .unwrap();
+
+        // 1 MIXED bill: 20 cash + 20 transfer
+        db.create_sale(CreateSaleInput {
+            items: vec![CreateSaleItemInput {
+                product_id: pid,
+                qty: 1,
+            }],
+            payment: Some("MIXED".into()),
+            paid: Some(40.0),
+            cash_amount: Some(20.0),
+            transfer_amount: Some(20.0),
+            discount: None,
+            note: None,
+            staff: Some("ep01".into()),
+        })
+        .unwrap();
+
+        let closed = db
+            .close_shift(CloseShiftInput {
+                shift_id: sh.id,
+                actual_cash: Some(520.0),
+                note: None,
+            })
+            .unwrap();
+        assert_eq!(closed.cash_sales, 20.0);
+        assert_eq!(closed.transfer_sales, 20.0);
+        assert_eq!(closed.expected_cash, 520.0);
+        assert_eq!(closed.cash_diff, Some(0.0));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_close_file_and_reopen_resets_cleanly() {
+        let (mut db, path) = temp_db();
+        add_test_product(&db, "TempItem", 10.0, "", 5);
+        assert_eq!(db.list_products(true).unwrap().len(), 1);
+
+        // Close handle before deleting file (Windows file-lock regression test)
+        db.close_file().unwrap();
+        for ext in ["", "-wal", "-shm"] {
+            let p = PathBuf::from(format!("{}{ext}", path.display()));
+            if let Err(e) = std::fs::remove_file(&p) {
+                assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+            }
+        }
+        db.reopen().unwrap();
+        assert_eq!(db.list_products(true).unwrap().len(), 0);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_vat_excluded_included_and_discount() {
+        let (db, path) = temp_db();
+        let pid = add_test_product(&db, "Box", 100.0, "กล่อง", 10);
+
+        // Discount > subtotal rejected
+        assert!(db
+            .create_sale(CreateSaleInput {
+                items: vec![CreateSaleItemInput {
+                    product_id: pid.clone(),
+                    qty: 1,
+                }],
+                payment: Some("CASH".into()),
+                paid: Some(100.0),
+                cash_amount: None,
+                transfer_amount: None,
+                discount: Some(150.0),
+                note: None,
+                staff: None,
+            })
+            .is_err());
+
+        // VAT EXCLUDED: 200 - 20 discount = 180 -> +7% = 192.60
+        let mut s_map = HashMap::new();
+        s_map.insert("vat_mode".to_string(), "EXCLUDED".to_string());
+        db.save_settings(&s_map).unwrap();
+
+        let sale_ex = db
+            .create_sale(CreateSaleInput {
+                items: vec![CreateSaleItemInput {
+                    product_id: pid.clone(),
+                    qty: 2,
+                }],
+                payment: Some("CASH".into()),
+                paid: Some(200.0),
+                cash_amount: None,
+                transfer_amount: None,
+                discount: Some(20.0),
+                note: Some("VIP".into()),
+                staff: None,
+            })
+            .unwrap();
+        assert_eq!(sale_ex.total, 192.60);
+        assert_eq!(sale_ex.change, 7.40);
+
+        // VAT INCLUDED: 100 - 10 discount = 90.00 (no extra VAT added)
+        s_map.insert("vat_mode".to_string(), "INCLUDED".to_string());
+        db.save_settings(&s_map).unwrap();
+
+        let sale_in = db
+            .create_sale(CreateSaleInput {
+                items: vec![CreateSaleItemInput {
+                    product_id: pid,
+                    qty: 1,
+                }],
+                payment: Some("TRANSFER".into()),
+                paid: Some(90.0),
+                cash_amount: None,
+                transfer_amount: None,
+                discount: Some(10.0),
+                note: None,
+                staff: None,
+            })
+            .unwrap();
+        assert_eq!(sale_in.total, 90.0);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_sync_take_pending_and_apply_pulled_lww() {
+        let (db1, path1) = temp_db();
+        let (db2, path2) = temp_db();
+
+        let pid = add_test_product(&db1, "Coke", 20.0, "เครื่องดื่ม", 5);
+        db1.create_sale(CreateSaleInput {
+            items: vec![CreateSaleItemInput {
+                product_id: pid.clone(),
+                qty: 2,
+            }],
+            payment: Some("MIXED".into()),
+            paid: Some(40.0),
+            cash_amount: Some(15.0),
+            transfer_amount: Some(25.0),
+            discount: None,
+            note: None,
+            staff: Some("ep01".into()),
+        })
+        .unwrap();
+
+        let batch = db1.take_pending(100).unwrap();
+        assert!(batch.max_seq > 0);
+        assert!(batch.changes.contains_key("products"));
+        assert!(batch.changes.contains_key("sales"));
+
+        // Pull into db2 -> should replicate product (with category & image), stock, and MIXED sale
+        let changed = db2.apply_pulled(&batch.changes).unwrap();
+        assert!(changed);
+
+        let prods2 = db2.list_products(true).unwrap();
+        assert_eq!(prods2.len(), 1);
+        assert_eq!(prods2[0].category, "เครื่องดื่ม");
+        assert_eq!(prods2[0].image, "data:image/jpeg;base64,/9j/test");
+        assert_eq!(prods2[0].stock_qty, 3);
+
+        let sales2 = db2.list_sales(&SalesFilter::default()).unwrap();
+        assert_eq!(sales2.len(), 1);
+        assert_eq!(sales2[0].payment, "MIXED");
+        assert_eq!(sales2[0].cash_amount, 15.0);
+        assert_eq!(sales2[0].transfer_amount, 25.0);
+
+        // LWW check: older updated_at must NOT overwrite newer product
+        let mut stale = Map::new();
+        stale.insert(
+            "products".to_string(),
+            json!([{
+                "id": pid,
+                "name": "OLD NAME",
+                "size": "M",
+                "unit": "ขวด",
+                "price": 1.0,
+                "sort_order": 0,
+                "min_qty": 0,
+                "active": 1,
+                "barcode": "",
+                "category": "เก่า",
+                "image": "",
+                "updated_at": "2000-01-01T00:00:00.000Z"
+            }]),
+        );
+        db2.apply_pulled(&stale).unwrap();
+        let after = db2.list_products(true).unwrap();
+        assert_eq!(after[0].name, "Coke");
+        assert_eq!(after[0].category, "เครื่องดื่ม");
+
+        db1.ack_pending(batch.max_seq).unwrap();
+        assert_eq!(db1.pending_count(), 0);
+        cleanup(&path1);
+        cleanup(&path2);
+    }
+
+    #[test]
+    fn test_settings_shop_vs_local_and_backup() {
+        let (db, path) = temp_db();
+        let mut m = HashMap::new();
+        m.insert("show_qr".to_string(), "0".to_string());
+        m.insert("auto_print".to_string(), "0".to_string());
+        m.insert("printer".to_string(), "XP-58".to_string());
+        db.save_settings(&m).unwrap();
+
+        let got = db.get_settings();
+        assert_eq!(got.get("show_qr").map(String::as_str), Some("0"));
+        assert_eq!(got.get("auto_print").map(String::as_str), Some("0"));
+        assert_eq!(got.get("printer").map(String::as_str), Some("XP-58"));
+
+        // Backup creates a valid readable SQLite copy
+        let backup_path = std::env::temp_dir().join(format!("packpos-bak-{}.db", new_uuid()));
+        db.backup(&backup_path).unwrap();
+        assert!(backup_path.exists());
+        let restored = Db::open(backup_path.clone()).unwrap();
+        assert_eq!(
+            restored.get_settings().get("printer").map(String::as_str),
+            Some("XP-58")
+        );
+        cleanup(&path);
+        cleanup(&backup_path);
+    }
+
+    #[test]
+    fn test_migrate_from_old_v3_schema_to_latest() {
+        let path = std::env::temp_dir().join(format!("packpos-mig-{}.db", new_uuid()));
+        {
+            // Simulate an older v3 database missing barcode, category, image, shift_id, cash_amount, transfer_amount, shifts
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE products (
+                   id TEXT PRIMARY KEY, name TEXT NOT NULL, size TEXT NOT NULL DEFAULT '',
+                   unit TEXT NOT NULL DEFAULT 'ใบ', price REAL NOT NULL DEFAULT 0,
+                   sort_order INTEGER NOT NULL DEFAULT 0, min_qty INTEGER NOT NULL DEFAULT 0,
+                   active INTEGER NOT NULL DEFAULT 1, stock_qty INTEGER NOT NULL DEFAULT 0,
+                   updated_at TEXT NOT NULL
+                 );
+                 CREATE TABLE sales (
+                   id TEXT PRIMARY KEY, shop_id TEXT NOT NULL DEFAULT '', receipt_no TEXT NOT NULL,
+                   total REAL NOT NULL, discount REAL NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
+                   paid REAL NOT NULL, change REAL NOT NULL, payment TEXT NOT NULL,
+                   status TEXT NOT NULL DEFAULT 'PAID', void_reason TEXT NOT NULL DEFAULT '',
+                   voided_at TEXT, staff TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                 );
+                 CREATE TABLE sale_items (
+                   id TEXT PRIMARY KEY, shop_id TEXT NOT NULL DEFAULT '', sale_id TEXT NOT NULL,
+                   product_id TEXT NOT NULL, name TEXT NOT NULL, size TEXT NOT NULL DEFAULT '',
+                   unit TEXT NOT NULL, price REAL NOT NULL, qty INTEGER NOT NULL,
+                   subtotal REAL NOT NULL, created_at TEXT NOT NULL
+                 );
+                 CREATE TABLE movements (
+                   id TEXT PRIMARY KEY, shop_id TEXT NOT NULL DEFAULT '', doc_no TEXT NOT NULL,
+                   type TEXT NOT NULL, product_id TEXT NOT NULL, qty INTEGER NOT NULL,
+                   balance_after INTEGER NOT NULL, person TEXT NOT NULL DEFAULT '',
+                   note TEXT NOT NULL DEFAULT '', sale_id TEXT, created_at TEXT NOT NULL
+                 );
+                 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE shop_settings (shop_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (shop_id, key));
+                 CREATE TABLE sync_queue (seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, row_id TEXT NOT NULL, UNIQUE (tbl, row_id));
+                 INSERT INTO products (id,name,size,unit,price,updated_at) VALUES ('p-old','กล่อง','2B','ใบ',15,'2025-01-01T00:00:00Z');
+                 INSERT INTO sales (id,shop_id,receipt_no,total,paid,change,payment,created_at,updated_at) VALUES ('s-old','sh1','R-000001',15,20,5,'CASH','2025-01-01 10:00:00','2025-01-01T03:00:00Z');
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(path.clone()).expect("migrate old db cleanly");
+        db.set_local("shop_id", "sh1").unwrap();
+        let prods = db.list_products(true).unwrap();
+        assert_eq!(prods.len(), 1);
+        assert_eq!(prods[0].name, "กล่อง");
+        assert_eq!(prods[0].category, "");
+        assert_eq!(prods[0].image, "");
+
+        let sales = db.list_sales(&SalesFilter::default()).unwrap();
+        assert_eq!(sales.len(), 1);
+        assert_eq!(sales[0].payment, "CASH");
+        assert_eq!(sales[0].cash_amount, 0.0);
+        // Old CASH bill with cash_amount = 0 still counts properly in sales_summary
+        let sum = db.sales_summary(&SalesFilter::default()).unwrap();
+        assert_eq!(sum.cash, 15.0);
+        cleanup(&path);
+    }
+}

@@ -164,7 +164,7 @@ export function CategoriesPage({
       cnt > 0
         ? `ลบหมวดหมู่ "${name}"?\nสินค้า ${cnt} รายการในหมวดนี้จะยังคงอยู่ (ถูกย้ายเป็นไม่มีหมวดหมู่)`
         : `ลบหมวดหมู่ "${name}"?`;
-    if (!window.confirm(msg)) return;
+    if (!(await api.confirm(msg, 'ลบหมวดหมู่'))) return;
     setBusy(true);
     try {
       await api.deleteCategory(name);

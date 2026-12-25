@@ -152,3 +152,85 @@ pub fn assert_writable(db: &Db) -> Result<(), String> {
         _ => Err("สิทธิ์การใช้งานหมดอายุแล้ว กรุณาต่ออายุก่อนทำรายการ".to_string()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+    use serde_json::json;
+    use std::path::PathBuf;
+    use uuid::Uuid;
+
+    fn temp_db() -> (Db, PathBuf) {
+        let path = std::env::temp_dir().join(format!("packpos-lic-{}.db", Uuid::new_v4()));
+        let db = Db::open(path.clone()).expect("open temp db");
+        (db, path)
+    }
+
+    fn cleanup(path: &PathBuf) {
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+        }
+    }
+
+    #[test]
+    fn test_license_states_and_write_guards() {
+        let (db, path) = temp_db();
+
+        // LIFETIME -> active & writable
+        save_license(&db, &json!({ "plan": "LIFETIME", "max_devices": 5 }));
+        let st = get_license_status(&db);
+        assert_eq!(st.state, "active");
+        assert!(!st.read_only);
+        assert!(assert_writable(&db).is_ok());
+
+        // MONTHLY active (20 days left)
+        let future = (Utc::now() + Duration::days(20)).to_rfc3339();
+        save_license(&db, &json!({ "plan": "MONTHLY", "expires_at": future }));
+        let st = get_license_status(&db);
+        assert_eq!(st.state, "active");
+        assert!(!st.read_only);
+
+        // Expiring soon (3 days left)
+        let soon = (Utc::now() + Duration::days(3)).to_rfc3339();
+        save_license(&db, &json!({ "plan": "MONTHLY", "expires_at": soon }));
+        let st = get_license_status(&db);
+        assert_eq!(st.state, "expiring");
+        assert!(!st.read_only);
+
+        // Grace period (1 day past expiry -> still writable)
+        let grace = (Utc::now() - Duration::days(1)).to_rfc3339();
+        save_license(&db, &json!({ "plan": "MONTHLY", "expires_at": grace }));
+        let st = get_license_status(&db);
+        assert_eq!(st.state, "grace");
+        assert!(!st.read_only);
+        assert!(assert_writable(&db).is_ok());
+
+        // Expired (>3 days past expiry -> read_only)
+        let expired = (Utc::now() - Duration::days(5)).to_rfc3339();
+        save_license(&db, &json!({ "plan": "MONTHLY", "expires_at": expired }));
+        let st = get_license_status(&db);
+        assert_eq!(st.state, "expired");
+        assert!(st.read_only);
+        assert!(assert_writable(&db).is_err());
+
+        // Suspended -> read_only
+        save_license(&db, &json!({ "plan": "SUSPENDED" }));
+        let st = get_license_status(&db);
+        assert_eq!(st.state, "suspended");
+        assert!(st.read_only);
+        assert!(assert_writable(&db).is_err());
+
+        // Clock tampered (last_time 3 days in the future -> read_only)
+        save_license(&db, &json!({ "plan": "MONTHLY", "expires_at": future }));
+        let far_future_ms = (Utc::now() + Duration::days(3)).timestamp_millis();
+        db.set_local("license_last_time", &far_future_ms.to_string())
+            .unwrap();
+        let st = get_license_status(&db);
+        assert_eq!(st.state, "clock_tampered");
+        assert!(st.read_only);
+        assert!(assert_writable(&db).is_err());
+
+        cleanup(&path);
+    }
+}

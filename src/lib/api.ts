@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { open, save } from '@tauri-apps/plugin-dialog';
+import { confirm, open, save } from '@tauri-apps/plugin-dialog';
 import type {
   DailyReportData,
   LicenseStatus,
@@ -93,6 +93,15 @@ export const api = {
   listPrinters: () => invoke<string[]>('list_printers'),
   printHtml: (html: string, title: string) => invoke<void>('print_html', { html, title }),
   appVersion: () => invoke<string>('app_version'),
+
+  async confirm(message: string, title = 'ยืนยันการทำรายการ') {
+    return confirm(message, {
+      title,
+      kind: 'warning',
+      okLabel: 'ยืนยัน',
+      cancelLabel: 'ยกเลิก',
+    });
+  },
 
   async exportCsv(defaultName: string, headers: string[], rows: (string | number | null | undefined)[][]) {
     const filePath = await save({

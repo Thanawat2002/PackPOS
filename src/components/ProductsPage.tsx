@@ -300,9 +300,10 @@ export function ProductsPage({
   async function handleDelete(p: Product) {
     const label = [p.name, p.size].filter(Boolean).join(' ');
     if (
-      !window.confirm(
-        `ลบสินค้า "${label}" ถาวร?\n(ประวัติบิลขายเดิมจะยังคงอยู่ แต่สินค้านี้จะหายจากหน้าร้านและหน้าเว็บทั้งหมด)`
-      )
+      !(await api.confirm(
+        `ลบสินค้า "${label}" ถาวร?\n(ประวัติบิลขายเดิมจะยังคงอยู่ แต่สินค้านี้จะหายจากหน้าร้านและหน้าเว็บทั้งหมด)`,
+        'ลบสินค้า'
+      ))
     ) {
       return;
     }

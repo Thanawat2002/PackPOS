@@ -1,6 +1,6 @@
 {
   "name": "packpos",
-  "version": "2.0.7",
+  "version": "2.0.8",
   "description": "โปรแกรมสต๊อกและขายหน้าร้าน PackPOS (Tauri + Rust + React)",
   "private": true,
   "type": "module",
@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
+    "test": "bun test",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",

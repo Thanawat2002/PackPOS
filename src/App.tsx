@@ -1,18 +1,18 @@
-import { useCallback, useEffect, useState } from 'react';
-import { check } from '@tauri-apps/plugin-updater';
-import { Toaster, toast } from 'sonner';
-import { CategoriesPage } from '@/components/CategoriesPage';
-import { HistoryPage } from '@/components/HistoryPage';
-import { LoginScreen } from '@/components/LoginScreen';
-import { PosPage } from '@/components/PosPage';
-import { PrintPreviewModal } from '@/components/PrintPreviewModal';
-import { ProductsPage } from '@/components/ProductsPage';
-import { SettingsPage } from '@/components/SettingsPage';
-import { ShiftModal } from '@/components/ShiftModal';
-import { Sidebar } from '@/components/Sidebar';
-import { StockPage } from '@/components/StockPage';
-import { api } from '@/lib/api';
-import type { DesktopPage, Product, SettingsMap, Shift, SyncStatus } from '@/types';
+import { useCallback, useEffect, useState } from 'react'
+import { check } from '@tauri-apps/plugin-updater'
+import { Toaster, toast } from 'sonner'
+import { CategoriesPage } from '@/components/CategoriesPage'
+import { HistoryPage } from '@/components/HistoryPage'
+import { LoginScreen } from '@/components/LoginScreen'
+import { PosPage } from '@/components/PosPage'
+import { PrintPreviewModal } from '@/components/PrintPreviewModal'
+import { ProductsPage } from '@/components/ProductsPage'
+import { SettingsPage } from '@/components/SettingsPage'
+import { ShiftModal } from '@/components/ShiftModal'
+import { Sidebar } from '@/components/Sidebar'
+import { StockPage } from '@/components/StockPage'
+import { api } from '@/lib/api'
+import type { DesktopPage, Product, SettingsMap, Shift, SyncStatus } from '@/types'
 
 const DEFAULT_SETTINGS: SettingsMap = {
   shop_name: 'PackPOS',
@@ -29,22 +29,22 @@ const DEFAULT_SETTINGS: SettingsMap = {
   printer: '',
   paper_width: '58',
   auto_print: '1',
-};
+}
 
 export default function App() {
-  const [ready, setReady] = useState(false);
-  const [connected, setConnected] = useState(false);
-  const [page, setPage] = useState<DesktopPage>('pos');
-  const [version, setVersion] = useState('2.0.0');
-  const [products, setProducts] = useState<Product[]>([]);
-  const [categories, setCategories] = useState<string[]>([]);
-  const [staffList, setStaffList] = useState<string[]>([]);
-  const [settings, setSettings] = useState<SettingsMap>(DEFAULT_SETTINGS);
-  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
-  const [activeShift, setActiveShift] = useState<Shift | null>(null);
-  const [shiftModalOpen, setShiftModalOpen] = useState(false);
-  const [preview, setPreview] = useState<{ title: string; html: string } | null>(null);
-  const [updateAvailable, setUpdateAvailable] = useState<string | null>(null);
+  const [ready, setReady] = useState(false)
+  const [connected, setConnected] = useState(false)
+  const [page, setPage] = useState<DesktopPage>('pos')
+  const [version, setVersion] = useState('2.0.0')
+  const [products, setProducts] = useState<Product[]>([])
+  const [categories, setCategories] = useState<string[]>([])
+  const [staffList, setStaffList] = useState<string[]>([])
+  const [settings, setSettings] = useState<SettingsMap>(DEFAULT_SETTINGS)
+  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null)
+  const [activeShift, setActiveShift] = useState<Shift | null>(null)
+  const [shiftModalOpen, setShiftModalOpen] = useState(false)
+  const [preview, setPreview] = useState<{ title: string; html: string } | null>(null)
+  const [updateAvailable, setUpdateAvailable] = useState<string | null>(null)
 
   const loadData = useCallback(async () => {
     try {
@@ -55,75 +55,75 @@ export default function App() {
         api.getSettings(),
         api.syncStatus(),
         api.getActiveShift().catch(() => null),
-      ]);
-      setProducts(prods);
-      setCategories(cats);
-      setStaffList(staff);
-      setSettings({ ...DEFAULT_SETTINGS, ...sets });
-      setSyncStatus(st);
-      setActiveShift(sh);
+      ])
+      setProducts(prods)
+      setCategories(cats)
+      setStaffList(staff)
+      setSettings({ ...DEFAULT_SETTINGS, ...sets })
+      setSyncStatus(st)
+      setActiveShift(sh)
     } catch (err) {
-      toast.error(String(err));
+      toast.error(String(err))
     }
-  }, []);
+  }, [])
 
   const checkForUpdate = useCallback(async (silent = true) => {
     if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
-      if (!silent) toast.info('บนมือถือให้อัปเดตผ่านตัวติดตั้งเวอร์ชันใหม่ครับ');
-      return;
+      if (!silent) toast.info('บนมือถือให้อัปเดตผ่านตัวติดตั้งเวอร์ชันใหม่ครับ')
+      return
     }
     try {
-      const update = await check();
+      const update = await check()
       if (update) {
-        setUpdateAvailable(update.version);
-        if (!silent) toast.success(`พบเวอร์ชันใหม่ v${update.version}`);
+        setUpdateAvailable(update.version)
+        if (!silent) toast.success(`พบเวอร์ชันใหม่ v${update.version}`)
       } else if (!silent) {
-        toast.info('ใช้งานเวอร์ชันล่าสุดอยู่แล้ว');
+        toast.info('ใช้งานเวอร์ชันล่าสุดอยู่แล้ว')
       }
     } catch {
-      if (!silent) toast.error('เช็กอัปเดตไม่สำเร็จ');
+      if (!silent) toast.error('เช็กอัปเดตไม่สำเร็จ')
     }
-  }, []);
+  }, [])
 
   async function installUpdate() {
     try {
-      toast.info('กำลังดาวน์โหลดและติดตั้งอัปเดต...');
-      const update = await check();
+      toast.info('กำลังดาวน์โหลดและติดตั้งอัปเดต...')
+      const update = await check()
       if (update) {
-        await update.downloadAndInstall();
+        await update.downloadAndInstall()
       }
     } catch (err) {
-      toast.error(`อัปเดตไม่สำเร็จ: ${String(err)}`);
+      toast.error(`อัปเดตไม่สำเร็จ: ${String(err)}`)
     }
   }
 
   useEffect(() => {
     Promise.all([api.appVersion(), api.syncConfig()])
       .then(([ver, cfg]) => {
-        setVersion(ver);
-        setConnected(cfg.connected);
-        setReady(true);
-        if (cfg.connected) loadData();
+        setVersion(ver)
+        setConnected(cfg.connected)
+        setReady(true)
+        if (cfg.connected) loadData()
       })
-      .catch(() => setReady(true));
+      .catch(() => setReady(true))
 
     const unlistenPromise = api.onSyncStatus((st) => {
-      setSyncStatus(st);
-      if (st.changed) loadData();
-    });
+      setSyncStatus(st)
+      if (st.changed) loadData()
+    })
 
-    checkForUpdate(true);
+    checkForUpdate(true)
     return () => {
-      unlistenPromise.then((fn) => fn()).catch(() => {});
-    };
-  }, [loadData, checkForUpdate]);
+      unlistenPromise.then((fn) => fn()).catch(() => { })
+    }
+  }, [loadData, checkForUpdate])
 
   if (!ready) {
     return (
       <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
         กำลังโหลด PackPOS...
       </div>
-    );
+    )
   }
 
   if (!connected) {
@@ -132,136 +132,136 @@ export default function App() {
         <LoginScreen
           version={version}
           onConnected={() => {
-            setConnected(true);
-            loadData();
+            setConnected(true)
+            loadData()
           }}
         />
         <Toaster position="bottom-center" richColors />
       </>
-    );
+    )
   }
 
-  const readOnly = Boolean(syncStatus?.license?.read_only);
-  const isStaff = syncStatus?.account_role === 'staff';
-  const mustSummarizeBeforeLogout = isStaff && Boolean(activeShift);
+  const readOnly = Boolean(syncStatus?.license?.read_only)
+  const isStaff = syncStatus?.account_role === 'staff'
+  const mustSummarizeBeforeLogout = isStaff && Boolean(activeShift)
 
   async function handleRequestLogout() {
     if (mustSummarizeBeforeLogout) {
-      toast.warning('กรุณากดปุ่ม "สรุปยอด" ก่อนออกจากระบบ');
-      setShiftModalOpen(true);
-      return;
+      toast.warning('กรุณากดปุ่ม "สรุปยอด" ก่อนออกจากระบบ')
+      setShiftModalOpen(true)
+      return
     }
-    if (!window.confirm('ต้องการออกจากระบบใช่หรือไม่?')) {
-      return;
+      if (!(await api.confirm('ต้องการออกจากระบบใช่หรือไม่?', 'ออกจากระบบ'))) {
+        return
+      }
+      try {
+        await api.syncLogout()
+        toast.success('ออกจากระบบเรียบร้อยแล้ว')
+        setConnected(false)
+      } catch (err) {
+        toast.error(String(err))
+      }
     }
-    try {
-      await api.syncLogout();
-      toast.success('ออกจากระบบเรียบร้อยแล้ว');
-      setConnected(false);
-    } catch (err) {
-      toast.error(String(err));
-    }
+
+    return (
+      <div className="flex h-dvh flex-col overflow-hidden bg-background md:flex-row">
+        <Sidebar
+          page={page}
+          onNavigate={setPage}
+          syncStatus={syncStatus}
+          activeShift={activeShift}
+          onOpenShiftModal={() => setShiftModalOpen(true)}
+          onRequestLogout={handleRequestLogout}
+          onSyncNow={() => api.syncNow().catch(() => { })}
+          version={version}
+          updateAvailable={updateAvailable}
+          onInstallUpdate={installUpdate}
+        />
+
+        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto p-3 pb-24 sm:p-4 md:pb-4">
+          {page === 'pos' && (
+            <PosPage
+              products={products}
+              categories={categories}
+              staffList={staffList}
+              activeShift={activeShift}
+              settings={settings}
+              readOnly={readOnly}
+              onRefresh={loadData}
+              onPreview={setPreview}
+            />
+          )}
+          {page === 'stock' && (
+            <StockPage
+              products={products}
+              settings={settings}
+              loggedInUser={syncStatus?.username || ''}
+              canDelete={syncStatus?.account_role !== 'staff'}
+              readOnly={readOnly}
+              onRefresh={loadData}
+              onPreview={setPreview}
+            />
+          )}
+          {page === 'products' && (
+            <ProductsPage
+              products={products}
+              categories={categories}
+              canDelete={syncStatus?.account_role !== 'staff'}
+              readOnly={readOnly}
+              onRefresh={loadData}
+            />
+          )}
+          {page === 'categories' && (
+            <CategoriesPage
+              categories={categories}
+              products={products}
+              canDelete={syncStatus?.account_role !== 'staff'}
+              readOnly={readOnly}
+              onRefresh={loadData}
+            />
+          )}
+          {page === 'history' && (
+            <HistoryPage
+              settings={settings}
+              isStaff={isStaff}
+              canVoid={!isStaff}
+              readOnly={readOnly}
+              onRefresh={loadData}
+              onPreview={setPreview}
+            />
+          )}
+          {page === 'settings' && (
+            <SettingsPage
+              settings={settings}
+              staffList={staffList}
+              username={syncStatus?.username || ''}
+              accountRole={syncStatus?.account_role || ''}
+              activeShift={activeShift}
+              license={syncStatus?.license || null}
+              onRefresh={loadData}
+              onOpenShiftModal={() => setShiftModalOpen(true)}
+              onRequestLogout={handleRequestLogout}
+              onPreview={setPreview}
+              onCheckUpdate={() => checkForUpdate(false)}
+            />
+          )}
+        </main>
+
+        <ShiftModal
+          open={shiftModalOpen}
+          onOpenChange={setShiftModalOpen}
+          activeShift={activeShift}
+          staffList={staffList}
+          loggedInUser={syncStatus?.username || ''}
+          accountRole={syncStatus?.account_role || ''}
+          settings={settings}
+          readOnly={readOnly}
+          onChanged={loadData}
+          onLogout={() => setConnected(false)}
+          onPreview={setPreview}
+        />
+        <PrintPreviewModal preview={preview} onClose={() => setPreview(null)} />
+        <Toaster position="bottom-center" richColors />
+      </div>
+    )
   }
-
-  return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-background md:flex-row">
-      <Sidebar
-        page={page}
-        onNavigate={setPage}
-        syncStatus={syncStatus}
-        activeShift={activeShift}
-        onOpenShiftModal={() => setShiftModalOpen(true)}
-        onRequestLogout={handleRequestLogout}
-        onSyncNow={() => api.syncNow().catch(() => {})}
-        version={version}
-        updateAvailable={updateAvailable}
-        onInstallUpdate={installUpdate}
-      />
-
-      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto p-3 pb-24 sm:p-4 md:pb-4">
-        {page === 'pos' && (
-          <PosPage
-            products={products}
-            categories={categories}
-            staffList={staffList}
-            activeShift={activeShift}
-            settings={settings}
-            readOnly={readOnly}
-            onRefresh={loadData}
-            onPreview={setPreview}
-          />
-        )}
-        {page === 'stock' && (
-          <StockPage
-            products={products}
-            settings={settings}
-            loggedInUser={syncStatus?.username || ''}
-            canDelete={syncStatus?.account_role !== 'staff'}
-            readOnly={readOnly}
-            onRefresh={loadData}
-            onPreview={setPreview}
-          />
-        )}
-        {page === 'products' && (
-          <ProductsPage
-            products={products}
-            categories={categories}
-            canDelete={syncStatus?.account_role !== 'staff'}
-            readOnly={readOnly}
-            onRefresh={loadData}
-          />
-        )}
-        {page === 'categories' && (
-          <CategoriesPage
-            categories={categories}
-            products={products}
-            canDelete={syncStatus?.account_role !== 'staff'}
-            readOnly={readOnly}
-            onRefresh={loadData}
-          />
-        )}
-        {page === 'history' && (
-          <HistoryPage
-            settings={settings}
-            isStaff={isStaff}
-            canVoid={!isStaff}
-            readOnly={readOnly}
-            onRefresh={loadData}
-            onPreview={setPreview}
-          />
-        )}
-        {page === 'settings' && (
-          <SettingsPage
-            settings={settings}
-            staffList={staffList}
-            username={syncStatus?.username || ''}
-            accountRole={syncStatus?.account_role || ''}
-            activeShift={activeShift}
-            license={syncStatus?.license || null}
-            onRefresh={loadData}
-            onOpenShiftModal={() => setShiftModalOpen(true)}
-            onRequestLogout={handleRequestLogout}
-            onPreview={setPreview}
-            onCheckUpdate={() => checkForUpdate(false)}
-          />
-        )}
-      </main>
-
-      <ShiftModal
-        open={shiftModalOpen}
-        onOpenChange={setShiftModalOpen}
-        activeShift={activeShift}
-        staffList={staffList}
-        loggedInUser={syncStatus?.username || ''}
-        accountRole={syncStatus?.account_role || ''}
-        settings={settings}
-        readOnly={readOnly}
-        onChanged={loadData}
-        onLogout={() => setConnected(false)}
-        onPreview={setPreview}
-      />
-      <PrintPreviewModal preview={preview} onClose={() => setPreview(null)} />
-      <Toaster position="bottom-center" richColors />
-    </div>
-  );
-}

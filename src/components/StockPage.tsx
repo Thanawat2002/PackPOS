@@ -84,7 +84,12 @@ export function StockPage({
 
   async function handleDeleteMove(m: Movement) {
     const label = `${MOVE_TYPE_TH[m.type] || m.type} ${m.name} ${m.size || ''} (${m.qty > 0 ? `+${m.qty}` : m.qty} ${m.unit})`;
-    if (!window.confirm(`ลบรายการ "${m.doc_no}" (${label})?\nระบบจะคำนวณสต๊อกคงเหลือใหม่ให้อัตโนมัติ`)) {
+    if (
+      !(await api.confirm(
+        `ลบรายการ "${m.doc_no}" (${label})?\nระบบจะคำนวณสต๊อกคงเหลือใหม่ให้อัตโนมัติ`,
+        'ลบรายการสต๊อก'
+      ))
+    ) {
       return;
     }
     try {
