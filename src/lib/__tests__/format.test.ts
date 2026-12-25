@@ -14,6 +14,7 @@ const mkProd = (over: Partial<Product>): Product => ({
   stock_qty: 5,
   barcode: '',
   category: '',
+  has_image: false,
   updated_at: '',
   ...over,
 });

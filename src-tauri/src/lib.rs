@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
 
 use db::{
     AddMovementInput, CloseShiftInput, CreateSaleInput, Db, Movement, MovementFilter,
@@ -86,12 +87,20 @@ struct DailyReportData {
 }
 
 // ---------- Products ----------
-#[tauri::command]
+#[tauri::command(async)]
 fn list_products(state: State<'_, AppState>, all: bool) -> Result<Vec<Product>, String> {
     state.db.lock().map_err(|_| "DB lock error")?.list_products(all)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
+fn product_images(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<HashMap<String, String>, String> {
+    state.db.lock().map_err(|_| "DB lock error")?.product_images(&ids)
+}
+
+#[tauri::command(async)]
 fn save_product(
     state: State<'_, AppState>,
     app: AppHandle,
@@ -106,7 +115,7 @@ fn save_product(
     Ok(id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_product_active(
     state: State<'_, AppState>,
     app: AppHandle,
@@ -122,7 +131,7 @@ fn set_product_active(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_product(state: State<'_, AppState>, app: AppHandle, id: String) -> Result<(), String> {
     {
         let guard = state.db.lock().map_err(|_| "DB lock error")?;
@@ -134,7 +143,7 @@ fn delete_product(state: State<'_, AppState>, app: AppHandle, id: String) -> Res
 }
 
 // ---------- Movements ----------
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_movement(state: State<'_, AppState>, app: AppHandle, id: String) -> Result<(), String> {
     {
         let guard = state.db.lock().map_err(|_| "DB lock error")?;
@@ -145,7 +154,7 @@ fn delete_movement(state: State<'_, AppState>, app: AppHandle, id: String) -> Re
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn add_movement(
     state: State<'_, AppState>,
     app: AppHandle,
@@ -160,7 +169,7 @@ fn add_movement(
     Ok(mv)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_movements(
     state: State<'_, AppState>,
     filter: Option<MovementFilter>,
@@ -173,7 +182,7 @@ fn list_movements(
 }
 
 // ---------- Sales ----------
-#[tauri::command]
+#[tauri::command(async)]
 fn create_sale(
     state: State<'_, AppState>,
     app: AppHandle,
@@ -204,7 +213,7 @@ fn clamp_staff_sales_filter(db: &Db, mut filter: SalesFilter) -> SalesFilter {
     filter
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_sales(
     state: State<'_, AppState>,
     filter: Option<SalesFilter>,
@@ -214,12 +223,12 @@ fn list_sales(
     guard.list_sales(&f)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_sale(state: State<'_, AppState>, id: String) -> Result<Option<Sale>, String> {
     state.db.lock().map_err(|_| "DB lock error")?.get_sale(&id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn sales_summary(
     state: State<'_, AppState>,
     filter: Option<SalesFilter>,
@@ -229,7 +238,7 @@ fn sales_summary(
     guard.sales_summary(&f)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn daily_report(
     state: State<'_, AppState>,
     from: Option<String>,
@@ -255,7 +264,7 @@ fn daily_report(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn void_sale(
     state: State<'_, AppState>,
     app: AppHandle,
@@ -272,12 +281,12 @@ fn void_sale(
 }
 
 // ---------- Settings & Staff ----------
-#[tauri::command]
+#[tauri::command(async)]
 fn get_settings(state: State<'_, AppState>) -> Result<HashMap<String, String>, String> {
     Ok(state.db.lock().map_err(|_| "DB lock error")?.get_settings())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_settings(
     state: State<'_, AppState>,
     app: AppHandle,
@@ -291,12 +300,12 @@ fn save_settings(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_staff(state: State<'_, AppState>) -> Result<Vec<String>, String> {
     Ok(state.db.lock().map_err(|_| "DB lock error")?.list_staff())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_staff(
     state: State<'_, AppState>,
     app: AppHandle,
@@ -310,12 +319,12 @@ fn save_staff(
     Ok(clean)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_categories(state: State<'_, AppState>) -> Result<Vec<String>, String> {
     Ok(state.db.lock().map_err(|_| "DB lock error")?.list_categories())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_categories(
     state: State<'_, AppState>,
     app: AppHandle,
@@ -330,7 +339,7 @@ fn save_categories(
     Ok(clean)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn rename_category(
     state: State<'_, AppState>,
     app: AppHandle,
@@ -346,7 +355,7 @@ fn rename_category(
     Ok(clean)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_category(
     state: State<'_, AppState>,
     app: AppHandle,
@@ -361,7 +370,7 @@ fn delete_category(
     Ok(clean)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_category_products(
     state: State<'_, AppState>,
     app: AppHandle,
@@ -378,12 +387,12 @@ fn set_category_products(
 }
 
 // ---------- Shifts ----------
-#[tauri::command]
+#[tauri::command(async)]
 fn get_active_shift(state: State<'_, AppState>) -> Result<Option<Shift>, String> {
     state.db.lock().map_err(|_| "DB lock error")?.get_active_shift()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn open_shift(
     state: State<'_, AppState>,
     app: AppHandle,
@@ -398,7 +407,7 @@ fn open_shift(
     Ok(sh)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn update_shift_opening_cash(
     state: State<'_, AppState>,
     app: AppHandle,
@@ -414,7 +423,7 @@ fn update_shift_opening_cash(
     Ok(sh)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn close_shift(
     state: State<'_, AppState>,
     app: AppHandle,
@@ -429,7 +438,7 @@ fn close_shift(
     Ok(sh)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_shifts(state: State<'_, AppState>, limit: Option<i64>) -> Result<Vec<Shift>, String> {
     state
         .db
@@ -439,7 +448,7 @@ fn list_shifts(state: State<'_, AppState>, limit: Option<i64>) -> Result<Vec<Shi
 }
 
 // ---------- Sync & License ----------
-#[tauri::command]
+#[tauri::command(async)]
 fn sync_config(state: State<'_, AppState>) -> Result<SyncConfigView, String> {
     let c = state.db.lock().map_err(|_| "DB lock error")?.get_sync_config();
     Ok(SyncConfigView {
@@ -451,7 +460,7 @@ fn sync_config(state: State<'_, AppState>) -> Result<SyncConfigView, String> {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn sync_status(state: State<'_, AppState>) -> Result<SyncStatus, String> {
     let guard = state.db.lock().map_err(|_| "DB lock error")?;
     let cfg = guard.get_sync_config();
@@ -552,7 +561,7 @@ async fn sync_logout(state: State<'_, AppState>, app: AppHandle) -> Result<bool,
     Ok(true)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn license_status(state: State<'_, AppState>) -> Result<LicenseStatus, String> {
     let guard = state.db.lock().map_err(|_| "DB lock error")?;
     Ok(license::get_license_status(&guard))
@@ -576,7 +585,7 @@ async fn license_redeem(
 }
 
 // ---------- Print, CSV, Backup/Restore ----------
-#[tauri::command]
+#[tauri::command(async)]
 fn list_printers() -> Vec<String> {
     printer::list_printers()
 }
@@ -600,35 +609,68 @@ async fn print_html(
     printer::print_html(&app, &html, &title, &printer_name, &paper_width).await
 }
 
-#[tauri::command]
-fn write_text_file(path: String, content: String) -> Result<String, String> {
-    std::fs::write(&path, content).map_err(|e| format!("บันทึกไฟล์ไม่สำเร็จ: {e}"))?;
-    Ok(path)
+// path ของไฟล์มาจากหน้าต่างที่ฝั่ง Rust เปิดเท่านั้น หน้าเว็บส่ง path เองไม่ได้
+fn file_dialog(window: &WebviewWindow, label: &str, ext: &str) -> FileDialogBuilder<tauri::Wry> {
+    let dialog = window.dialog().file().add_filter(label, &[ext]);
+    #[cfg(desktop)]
+    let dialog = dialog.set_parent(window);
+    dialog
 }
 
-#[tauri::command]
-fn db_backup(state: State<'_, AppState>, dest: String) -> Result<String, String> {
-    let guard = state.db.lock().map_err(|_| "DB lock error")?;
-    guard.backup(std::path::Path::new(&dest))?;
-    Ok(dest)
+fn chosen_path(file: FilePath) -> Result<PathBuf, String> {
+    file.into_path().map_err(|e| format!("ใช้ไฟล์นี้ไม่ได้: {e}"))
+}
+
+#[tauri::command(async)]
+fn save_csv(
+    window: WebviewWindow,
+    default_name: String,
+    content: String,
+) -> Result<Option<String>, String> {
+    let dialog = file_dialog(&window, "CSV (Excel)", "csv").set_file_name(default_name);
+    let Some(file) = dialog.blocking_save_file() else {
+        return Ok(None);
+    };
+    let path = chosen_path(file)?;
+    std::fs::write(&path, content).map_err(|e| format!("บันทึกไฟล์ไม่สำเร็จ: {e}"))?;
+    Ok(Some(path.display().to_string()))
+}
+
+#[tauri::command(async)]
+fn db_backup(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    default_name: String,
+) -> Result<Option<String>, String> {
+    let dialog = file_dialog(&window, "SQLite", "db").set_file_name(default_name);
+    let Some(file) = dialog.blocking_save_file() else {
+        return Ok(None);
+    };
+    let dest = chosen_path(file)?;
+    state.db.lock().map_err(|_| "DB lock error")?.backup(&dest)?;
+    Ok(Some(dest.display().to_string()))
 }
 
 #[tauri::command]
 async fn db_restore(
     state: State<'_, AppState>,
+    window: WebviewWindow,
     app: AppHandle,
-    src: String,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
+    let Some(file) = file_dialog(&window, "SQLite", "db").blocking_pick_file() else {
+        return Ok(None);
+    };
+    let src = chosen_path(file)?;
     {
         let _sync_lock = state.sync_lock.lock().await;
         let mut guard = state.db.lock().map_err(|_| "DB lock error")?;
-        guard.restore_from(std::path::Path::new(&src))?;
+        guard.restore_from(&src)?;
     }
     spawn_kick_sync(&state, app);
-    Ok(src)
+    Ok(Some(src.display().to_string()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
 }
@@ -668,6 +710,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_products,
+            product_images,
             save_product,
             set_product_active,
             delete_product,
@@ -705,11 +748,26 @@ pub fn run() {
             license_redeem,
             list_printers,
             print_html,
-            write_text_file,
+            save_csv,
             db_backup,
             db_restore,
             app_version,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PackPOS");
+}
+
+#[cfg(test)]
+mod tests {
+    /// command แบบ sync ที่ไม่มี `(async)` จะรันบน main thread และทำให้หน้าจอค้างระหว่างรอฐานข้อมูล
+    #[test]
+    fn no_command_blocks_the_main_thread() {
+        let blocking: Vec<&str> = include_str!("lib.rs")
+            .split("\n#[tauri::command]\n")
+            .skip(1)
+            .filter_map(|rest| rest.lines().next())
+            .filter(|line| line.starts_with("fn "))
+            .collect();
+        assert!(blocking.is_empty(), "{blocking:#?}");
+    }
 }

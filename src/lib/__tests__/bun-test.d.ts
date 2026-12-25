@@ -6,6 +6,7 @@ declare module 'bun:test' {
     toEqual(expected: unknown): void;
     toContain(expected: unknown): void;
     toBeNull(): void;
+    rejects: { toThrow(message?: string): Promise<void> };
     not: {
       toBe(expected: T): void;
       toEqual(expected: unknown): void;

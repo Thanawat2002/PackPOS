@@ -14,6 +14,8 @@ export interface Product {
   stock_qty: number;
   barcode: string;
   category: string;
+  has_image: boolean;
+  /** เติมโดย `api.listProducts` */
   image?: string;
   updated_at: string;
 }
