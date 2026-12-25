@@ -3,7 +3,7 @@ import { check } from '@tauri-apps/plugin-updater'
 import { Toaster, toast } from 'sonner'
 import { CategoriesPage } from '@/components/CategoriesPage'
 import { HistoryPage } from '@/components/HistoryPage'
-import { LoginScreen } from '@/components/LoginScreen'
+import { LoginScreen, ReloginScreen } from '@/components/LoginScreen'
 import { PosPage } from '@/components/PosPage'
 import { PrintPreviewModal } from '@/components/PrintPreviewModal'
 import { ProductsPage } from '@/components/ProductsPage'
@@ -141,8 +141,10 @@ export default function App() {
     )
   }
 
-  const readOnly = Boolean(syncStatus?.license?.read_only)
+  const authRequired = Boolean(syncStatus?.auth_required)
+  const readOnly = authRequired || Boolean(syncStatus?.license?.read_only)
   const isStaff = syncStatus?.account_role === 'staff'
+  const visiblePage = isStaff && page === 'categories' ? 'pos' : page
   const mustSummarizeBeforeLogout = isStaff && Boolean(activeShift)
 
   async function handleRequestLogout() {
@@ -166,7 +168,7 @@ export default function App() {
     return (
       <div className="flex h-dvh flex-col overflow-hidden bg-background md:flex-row">
         <Sidebar
-          page={page}
+          page={visiblePage}
           onNavigate={setPage}
           syncStatus={syncStatus}
           activeShift={activeShift}
@@ -179,7 +181,7 @@ export default function App() {
         />
 
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto p-3 pb-24 sm:p-4 md:pb-4">
-          {page === 'pos' && (
+          {visiblePage === 'pos' && (
             <PosPage
               products={products}
               categories={categories}
@@ -191,7 +193,7 @@ export default function App() {
               onPreview={setPreview}
             />
           )}
-          {page === 'stock' && (
+          {visiblePage === 'stock' && (
             <StockPage
               products={products}
               settings={settings}
@@ -202,16 +204,16 @@ export default function App() {
               onPreview={setPreview}
             />
           )}
-          {page === 'products' && (
+          {visiblePage === 'products' && (
             <ProductsPage
               products={products}
               categories={categories}
-              canDelete={syncStatus?.account_role !== 'staff'}
+              canEdit={!isStaff}
               readOnly={readOnly}
               onRefresh={loadData}
             />
           )}
-          {page === 'categories' && (
+          {visiblePage === 'categories' && (
             <CategoriesPage
               categories={categories}
               products={products}
@@ -220,7 +222,7 @@ export default function App() {
               onRefresh={loadData}
             />
           )}
-          {page === 'history' && (
+          {visiblePage === 'history' && (
             <HistoryPage
               settings={settings}
               isStaff={isStaff}
@@ -230,7 +232,7 @@ export default function App() {
               onPreview={setPreview}
             />
           )}
-          {page === 'settings' && (
+          {visiblePage === 'settings' && (
             <SettingsPage
               settings={settings}
               staffList={staffList}
@@ -259,6 +261,15 @@ export default function App() {
           onChanged={loadData}
           onLogout={() => setConnected(false)}
           onPreview={setPreview}
+        />
+        <ReloginScreen
+          open={authRequired}
+          version={version}
+          shop={syncStatus?.shop || null}
+          username={syncStatus?.username || ''}
+          pending={syncStatus?.pending || 0}
+          onConnected={loadData}
+          onLogout={() => setConnected(false)}
         />
         <PrintPreviewModal preview={preview} onClose={() => setPreview(null)} />
         <Toaster position="bottom-center" richColors />

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Download, Eye, PlusCircle, Printer, RefreshCw, Trash2 } from 'lucide-react';
+import { Download, Eye, PlusCircle, Printer, RefreshCw, Undo2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -86,15 +86,15 @@ export function StockPage({
     const label = `${MOVE_TYPE_TH[m.type] || m.type} ${m.name} ${m.size || ''} (${m.qty > 0 ? `+${m.qty}` : m.qty} ${m.unit})`;
     if (
       !(await api.confirm(
-        `ลบรายการ "${m.doc_no}" (${label})?\nระบบจะคำนวณสต๊อกคงเหลือใหม่ให้อัตโนมัติ`,
-        'ลบรายการสต๊อก'
+        `กลับยอดรายการ "${m.doc_no}" (${label})?\nรายการเดิมจะยังอยู่ และระบบจะเพิ่มรายการกลับยอดเพื่อแก้สต๊อกให้ทุกเครื่อง`,
+        'กลับยอดรายการสต๊อก'
       ))
     ) {
       return;
     }
     try {
       await api.deleteMovement(m.id);
-      toast.success(`ลบรายการ ${m.doc_no} แล้ว`);
+      toast.success(`กลับยอดรายการ ${m.doc_no} แล้ว`);
       loadMoves();
       onRefresh();
     } catch (err) {
@@ -329,16 +329,16 @@ export function StockPage({
                     <Eye className="h-3 w-3" />
                     ดู
                   </Button>
-                  {canDelete && (
+                  {canDelete && m.can_reverse && (
                     <Button
                       variant="ghost"
                       size="icon"
                       className="h-7 w-7 rounded-lg text-red-600 hover:bg-red-50 hover:text-red-700"
-                      title="ลบรายการ"
+                      title="กลับยอดรายการ"
                       disabled={readOnly}
                       onClick={() => handleDeleteMove(m)}
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Undo2 className="h-3.5 w-3.5" />
                     </Button>
                   )}
                 </div>
@@ -428,16 +428,16 @@ export function StockPage({
                           >
                             <Printer className="h-3.5 w-3.5" />
                           </Button>
-                          {canDelete && (
+                          {canDelete && m.can_reverse && (
                             <Button
                               variant="ghost"
                               size="icon"
                               className="h-7 w-7 text-red-600 hover:bg-red-50 hover:text-red-700"
-                              title="ลบรายการ"
+                              title="กลับยอดรายการ"
                               disabled={readOnly}
                               onClick={() => handleDeleteMove(m)}
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <Undo2 className="h-3.5 w-3.5" />
                             </Button>
                           )}
                         </div>

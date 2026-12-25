@@ -3,12 +3,57 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{Local, Utc};
-use rusqlite::{backup::Backup, params, Connection, OptionalExtension};
+use rusqlite::{
+    backup::Backup, params, Connection, OptionalExtension, Transaction, TransactionBehavior,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 const SCHEMA_VERSION: i64 = 9;
+
+/// id ของรายการกลับยอด = REVERSAL_PREFIX + id เดิม (ต้องตรงกับ server/src/index.js)
+const REVERSAL_PREFIX: &str = "rev-";
+
+/// ขนาดข้อมูลต่อการ push หนึ่งครั้ง (รูปสินค้าทำให้ 200 แถวใหญ่หลาย MB ได้)
+const MAX_PUSH_BYTES: usize = 1_000_000;
+
+/// ค่าประจำเครื่องและการ login ที่ต้องคงไว้เมื่อกู้คืนไฟล์สำรอง
+const DEVICE_KEYS: &[&str] = &[
+    "server_url",
+    "token",
+    "device_no",
+    "device_id",
+    "shop_id",
+    "shop_code",
+    "shop_label",
+    "logged_in_user",
+    "account_role",
+    "auth_required",
+    "license_json",
+    "license_last_time",
+    "printer",
+    "paper_width",
+    "auto_print",
+];
+
+const NOT_A_BACKUP: &str = "ไฟล์นี้ไม่ใช่ไฟล์สำรองของ PackPOS หรือไฟล์เสียหาย";
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    PathBuf::from(format!("{}{suffix}", path.display()))
+}
+
+/// ลบไฟล์ฐานข้อมูลพร้อม -wal และ -shm (ไม่มีไฟล์อยู่แล้วถือว่าสำเร็จ)
+fn remove_db_files(path: &Path) -> Result<(), String> {
+    for ext in ["", "-wal", "-shm"] {
+        if let Err(e) = std::fs::remove_file(with_suffix(path, ext)) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(e.to_string());
+            }
+        }
+    }
+    Ok(())
+}
 
 const SCHEMA_V4: &str = r#"
   CREATE TABLE IF NOT EXISTS products (
@@ -208,6 +253,9 @@ pub struct Movement {
     pub name: String,
     pub size: String,
     pub unit: String,
+    /// false = ถูกกลับยอดแล้ว หรือเป็นรายการกลับยอดเอง
+    #[serde(default)]
+    pub can_reverse: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -619,8 +667,31 @@ impl Db {
         Ok(())
     }
 
+    pub fn is_staff(&self) -> bool {
+        self.get_local("account_role", "") == "staff"
+    }
+
+    fn assert_owner(&self, action: &str) -> Result<(), String> {
+        if self.is_staff() {
+            return Err(format!("เฉพาะเจ้าของร้านเท่านั้นที่{action}ได้"));
+        }
+        Ok(())
+    }
+
     pub fn shop_id(&self) -> String {
         self.get_local("shop_id", "")
+    }
+
+    /// ทำทุกคำสั่งใน `f` เป็น transaction เดียว: สำเร็จทั้งหมด หรือไม่เกิดอะไรเลย (เรียกซ้อนกันได้)
+    pub fn tx<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        if !self.conn.is_autocommit() {
+            return f();
+        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let out = f()?; // ถ้า error ตัวแปร tx ถูก drop แล้ว rollback ให้เอง
+        tx.commit().map_err(|e| format!("บันทึกข้อมูลไม่สำเร็จ: {e}"))?;
+        Ok(out)
     }
 
     fn enqueue(&self, tbl: &str, row_id: &str) -> Result<(), String> {
@@ -698,6 +769,11 @@ impl Db {
     }
 
     pub fn save_product(&self, p: SaveProductInput) -> Result<String, String> {
+        self.assert_owner("แก้สินค้า")?;
+        self.tx(|| self.save_product_in_tx(p))
+    }
+
+    fn save_product_in_tx(&self, p: SaveProductInput) -> Result<String, String> {
         let name = p.name.trim().to_string();
         if name.is_empty() {
             return Err("กรุณาใส่ชื่อสินค้า".to_string());
@@ -734,6 +810,11 @@ impl Db {
     }
 
     pub fn set_product_active(&self, id: &str, active: bool) -> Result<(), String> {
+        self.assert_owner("เปิดหรือปิดขายสินค้า")?;
+        self.tx(|| self.set_product_active_in_tx(id, active))
+    }
+
+    fn set_product_active_in_tx(&self, id: &str, active: bool) -> Result<(), String> {
         self.conn
             .execute(
                 "UPDATE products SET active = ?1, updated_at = ?2 WHERE id = ?3",
@@ -745,6 +826,11 @@ impl Db {
     }
 
     pub fn delete_product(&self, id: &str) -> Result<(), String> {
+        self.assert_owner("ลบสินค้า")?;
+        self.tx(|| self.delete_product_in_tx(id))
+    }
+
+    fn delete_product_in_tx(&self, id: &str) -> Result<(), String> {
         let changed = self
             .conn
             .execute(
@@ -759,27 +845,45 @@ impl Db {
         Ok(())
     }
 
+    /// "ลบ" รายการสต๊อก = เพิ่มรายการกลับยอด ไม่ลบแถวเดิม เพราะเครื่องอื่นรับรู้ได้เฉพาะแถวที่เพิ่มเข้ามา
     pub fn delete_movement(&self, id: &str) -> Result<(), String> {
-        let kind: Option<String> = self
+        self.assert_owner("กลับยอดรายการสต๊อก")?;
+        self.tx(|| {
+            let mv = self
+                .get_movement(id)?
+                .ok_or_else(|| "ไม่พบรายการความเคลื่อนไหวนี้".to_string())?;
+            if !matches!(mv.kind.as_str(), "IN" | "OUT" | "ADJUST") {
+                return Err(
+                    "ลบได้เฉพาะรายการรับเข้า / เบิกออก / ปรับสต๊อกเท่านั้น (รายการขายให้ยกเลิกที่หน้าบิล)"
+                        .to_string(),
+                );
+            }
+            if !mv.can_reverse {
+                return Err("รายการนี้ถูกกลับยอดไปแล้ว".to_string());
+            }
+            self.insert_movement_once(
+                &format!("{REVERSAL_PREFIX}{id}"),
+                &mv.doc_no,
+                "ADJUST",
+                &mv.product_id,
+                -mv.qty,
+                self.stock_of(&mv.product_id)? - mv.qty,
+                &self.get_local("logged_in_user", ""),
+                &format!("กลับยอดรายการ {}", mv.doc_no),
+                None,
+                &now_local(),
+            )?;
+            self.recompute_stock()
+        })
+    }
+
+    fn stock_of(&self, product_id: &str) -> Result<i64, String> {
+        Ok(self
             .conn
-            .query_row("SELECT type FROM movements WHERE id = ?1", [id], |r| r.get(0))
+            .query_row("SELECT stock_qty FROM products WHERE id = ?1", [product_id], |r| r.get(0))
             .optional()
-            .map_err(|e| e.to_string())?;
-        let kind = kind.ok_or_else(|| "ไม่พบรายการความเคลื่อนไหวนี้".to_string())?;
-        if !matches!(kind.as_str(), "IN" | "OUT" | "ADJUST") {
-            return Err(
-                "ลบได้เฉพาะรายการรับเข้า / เบิกออก / ปรับสต๊อกเท่านั้น (รายการขายให้ยกเลิกที่หน้าบิล)"
-                    .to_string(),
-            );
-        }
-        self.conn
-            .execute("DELETE FROM movements WHERE id = ?1", [id])
-            .map_err(|e| e.to_string())?;
-        self.conn
-            .execute("DELETE FROM outbox WHERE tbl = 'movements' AND row_id = ?1", [id])
-            .map_err(|e| e.to_string())?;
-        self.recompute_stock()?;
-        Ok(())
+            .map_err(|e| e.to_string())?
+            .unwrap_or(0))
     }
 
     // ---------- movements ----------
@@ -796,21 +900,44 @@ impl Db {
         created_at: &str,
     ) -> Result<String, String> {
         let id = new_uuid();
+        self.insert_movement_once(
+            &id, doc_no, kind, product_id, qty, balance_after, person, note, sale_id, created_at,
+        )?;
+        Ok(id)
+    }
+
+    /// บันทึกรายการด้วย id ที่กำหนดเอง คืน false ถ้ามี id นี้อยู่แล้ว (ใช้กันการคืนสต๊อกหรือกลับยอดซ้ำ)
+    #[allow(clippy::too_many_arguments)]
+    fn insert_movement_once(
+        &self,
+        id: &str,
+        doc_no: &str,
+        kind: &str,
+        product_id: &str,
+        qty: i64,
+        balance_after: i64,
+        person: &str,
+        note: &str,
+        sale_id: Option<&str>,
+        created_at: &str,
+    ) -> Result<bool, String> {
         let sid = self.shop_id();
-        self.conn
+        let added = self
+            .conn
             .execute(
                 "INSERT INTO movements (id,shop_id,doc_no,type,product_id,qty,balance_after,person,note,sale_id,created_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT(id) DO NOTHING",
                 params![id, sid, doc_no, kind, product_id, qty, balance_after, person, note, sale_id, created_at],
             )
             .map_err(|e| e.to_string())?;
-        self.enqueue("movements", &id)?;
-        Ok(id)
+        self.enqueue("movements", id)?;
+        Ok(added > 0)
     }
 
     pub fn get_movement(&self, id: &str) -> Result<Option<Movement>, String> {
         let sql = "SELECT m.id,m.shop_id,m.doc_no,m.type,m.product_id,m.qty,m.balance_after,m.person,m.note,m.sale_id,m.created_at,
-                   COALESCE(p.name,'(ไม่พบสินค้า)'), COALESCE(p.size,''), COALESCE(p.unit,'')
+                   COALESCE(p.name,'(ไม่พบสินค้า)'), COALESCE(p.size,''), COALESCE(p.unit,''),
+                   (m.id NOT LIKE 'rev-%' AND NOT EXISTS (SELECT 1 FROM movements r WHERE r.id = 'rev-' || m.id))
                    FROM movements m LEFT JOIN products p ON p.id = m.product_id WHERE m.id = ?1";
         self.conn
             .query_row(sql, [id], |r| {
@@ -829,6 +956,7 @@ impl Db {
                     name: r.get(11)?,
                     size: r.get(12)?,
                     unit: r.get(13)?,
+                    can_reverse: r.get(14)?,
                 })
             })
             .optional()
@@ -836,6 +964,13 @@ impl Db {
     }
 
     pub fn add_movement(&self, m: AddMovementInput) -> Result<Movement, String> {
+        if m.kind == "ADJUST" {
+            self.assert_owner("ปรับยอดสต๊อก")?;
+        }
+        self.tx(|| self.add_movement_in_tx(m))
+    }
+
+    fn add_movement_in_tx(&self, m: AddMovementInput) -> Result<Movement, String> {
         let prefix = match m.kind.as_str() {
             "IN" => "IN",
             "OUT" => "OUT",
@@ -918,7 +1053,8 @@ impl Db {
         }
         let sql = format!(
             "SELECT m.id,m.shop_id,m.doc_no,m.type,m.product_id,m.qty,m.balance_after,m.person,m.note,m.sale_id,m.created_at,
-             COALESCE(p.name,'(ไม่พบสินค้า)'), COALESCE(p.size,''), COALESCE(p.unit,'')
+             COALESCE(p.name,'(ไม่พบสินค้า)'), COALESCE(p.size,''), COALESCE(p.unit,''),
+             (m.id NOT LIKE 'rev-%' AND NOT EXISTS (SELECT 1 FROM movements r WHERE r.id = 'rev-' || m.id))
              FROM movements m LEFT JOIN products p ON p.id = m.product_id
              WHERE {} ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1000",
             conds.join(" AND ")
@@ -943,6 +1079,7 @@ impl Db {
                     name: r.get(11)?,
                     size: r.get(12)?,
                     unit: r.get(13)?,
+                    can_reverse: r.get(14)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -951,6 +1088,10 @@ impl Db {
 
     // ---------- sales ----------
     pub fn create_sale(&self, s: CreateSaleInput) -> Result<Sale, String> {
+        self.tx(|| self.create_sale_in_tx(s))
+    }
+
+    fn create_sale_in_tx(&self, s: CreateSaleInput) -> Result<Sale, String> {
         if s.items.is_empty() {
             return Err("ยังไม่มีสินค้าในตะกร้า".to_string());
         }
@@ -1054,20 +1195,10 @@ impl Db {
 
         let sale_id = new_uuid();
         let sid = self.shop_id();
-        let device_no = self.get_local("device_no", "1").parse::<i64>().unwrap_or(1);
-        let shift_id: String = self
-            .conn
-            .query_row(
-                "SELECT id FROM shifts WHERE shop_id = ?1 AND device_no = ?2 AND status = 'OPEN' ORDER BY opened_at DESC LIMIT 1",
-                params![sid, device_no],
-                |r| r.get(0),
-            )
-            .optional()
-            .unwrap_or(None)
-            .unwrap_or_default();
+        let staff = s.staff.unwrap_or_default().trim().to_string();
+        let shift_id = self.ensure_shift(&staff)?.id;
         let receipt_no = self.next_no("sales", "R")?;
         let note = s.note.unwrap_or_default().trim().to_string();
-        let staff = s.staff.unwrap_or_default().trim().to_string();
         let created_at = now_local();
         let updated_at = now_iso();
 
@@ -1134,6 +1265,11 @@ impl Db {
     }
 
     pub fn void_sale(&self, id: &str, reason: &str) -> Result<Sale, String> {
+        self.assert_owner("ยกเลิกบิล")?;
+        self.tx(|| self.void_sale_in_tx(id, reason))
+    }
+
+    fn void_sale_in_tx(&self, id: &str, reason: &str) -> Result<Sale, String> {
         let sale = self
             .get_sale(id)?
             .ok_or_else(|| "ไม่พบบิล".to_string())?;
@@ -1151,24 +1287,10 @@ impl Db {
 
         if let Some(items) = sale.items {
             for it in items {
-                let cur: i64 = self
-                    .conn
-                    .query_row(
-                        "SELECT stock_qty FROM products WHERE id = ?1",
-                        [&it.product_id],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(|e| e.to_string())?
-                    .unwrap_or(0);
-                let balance = cur + it.qty;
-                self.conn
-                    .execute(
-                        "UPDATE products SET stock_qty = ?1 WHERE id = ?2",
-                        params![balance, it.product_id],
-                    )
-                    .map_err(|e| e.to_string())?;
-                self.insert_movement(
+                let balance = self.stock_of(&it.product_id)? + it.qty;
+                // id คงที่ต่อรายการในบิล → หลายเครื่องยกเลิกบิลเดียวกันก็คืนสต๊อกครั้งเดียว
+                let added = self.insert_movement_once(
+                    &format!("void-{}", it.id),
                     &sale.receipt_no,
                     "VOID",
                     &it.product_id,
@@ -1179,6 +1301,14 @@ impl Db {
                     Some(id),
                     &now_local(),
                 )?;
+                if added {
+                    self.conn
+                        .execute(
+                            "UPDATE products SET stock_qty = ?1 WHERE id = ?2",
+                            params![balance, it.product_id],
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
             }
         }
         self.get_sale(id)?
@@ -1403,6 +1533,11 @@ impl Db {
     }
 
     pub fn set_shop_setting(&self, key: &str, value: &str) -> Result<(), String> {
+        self.assert_owner("แก้การตั้งค่าร้าน")?;
+        self.tx(|| self.set_shop_setting_in_tx(key, value))
+    }
+
+    fn set_shop_setting_in_tx(&self, key: &str, value: &str) -> Result<(), String> {
         let sid = self.shop_id();
         self.conn
             .execute(
@@ -1433,9 +1568,14 @@ impl Db {
     }
 
     pub fn save_settings(&self, obj: &HashMap<String, String>) -> Result<(), String> {
+        self.tx(|| self.save_settings_in_tx(obj))
+    }
+
+    fn save_settings_in_tx(&self, obj: &HashMap<String, String>) -> Result<(), String> {
+        let current = self.get_settings();
         for (k, _) in SHOP_DEFAULTS {
             if let Some(val) = obj.get(*k) {
-                if self.get_shop_setting(k).as_deref() != Some(val.as_str()) {
+                if current.get(*k) != Some(val) {
                     self.set_shop_setting(k, val)?;
                 }
             }
@@ -1504,6 +1644,11 @@ impl Db {
     }
 
     pub fn rename_category(&self, old_name: &str, new_name: &str) -> Result<Vec<String>, String> {
+        self.assert_owner("แก้หมวดหมู่")?;
+        self.tx(|| self.rename_category_in_tx(old_name, new_name))
+    }
+
+    fn rename_category_in_tx(&self, old_name: &str, new_name: &str) -> Result<Vec<String>, String> {
         let old_t = old_name.trim();
         let new_t = new_name.trim();
         if old_t.is_empty() || new_t.is_empty() {
@@ -1544,6 +1689,11 @@ impl Db {
     }
 
     pub fn delete_category(&self, name: &str) -> Result<Vec<String>, String> {
+        self.assert_owner("ลบหมวดหมู่")?;
+        self.tx(|| self.delete_category_in_tx(name))
+    }
+
+    fn delete_category_in_tx(&self, name: &str) -> Result<Vec<String>, String> {
         let target = name.trim();
         if target.is_empty() {
             return Err("ไม่พบชื่อหมวดหมู่".to_string());
@@ -1582,6 +1732,15 @@ impl Db {
     }
 
     pub fn set_category_products(
+        &self,
+        category: &str,
+        product_ids: Vec<String>,
+    ) -> Result<(), String> {
+        self.assert_owner("จัดหมวดหมู่สินค้า")?;
+        self.tx(|| self.set_category_products_in_tx(category, product_ids))
+    }
+
+    fn set_category_products_in_tx(
         &self,
         category: &str,
         product_ids: Vec<String>,
@@ -1674,6 +1833,7 @@ impl Db {
                    COALESCE(SUM(CASE WHEN type='OUT' THEN ABS(qty) ELSE 0 END), 0)
                  FROM movements
                  WHERE shop_id = ?1 AND type IN ('IN','OUT')
+                   AND NOT EXISTS (SELECT 1 FROM movements r WHERE r.id = 'rev-' || movements.id)
                    AND created_at >= ?2
                    AND (?3 IS NULL OR created_at <= ?3)",
                 params![shop_id, opened_at, closed_at],
@@ -1749,7 +1909,39 @@ impl Db {
         }
     }
 
+    /// กะที่บิลถัดไปต้องเข้า: ใช้กะที่เปิดอยู่ถ้าเป็นของผู้ใช้ปัจจุบัน
+    /// ถ้าค้างเป็นของคนอื่นให้ปิดก่อน แล้วเปิดกะใหม่ (`fallback` = ชื่อที่ใช้เมื่อไม่มีบัญชีที่ login)
+    pub fn ensure_shift(&self, fallback: &str) -> Result<Shift, String> {
+        self.tx(|| {
+            let user = self.get_local("logged_in_user", "").trim().to_string();
+            if let Some(sh) = self.get_active_shift()? {
+                if user.is_empty() || sh.staff.trim().eq_ignore_ascii_case(&user) {
+                    return Ok(sh);
+                }
+                self.close_shift(CloseShiftInput {
+                    shift_id: sh.id,
+                    actual_cash: None,
+                    note: Some(format!("ปิดอัตโนมัติ เพราะ {user} เข้าใช้งานต่อ")),
+                })?;
+            }
+            let staff = [user.as_str(), fallback.trim(), "หน้าร้าน"]
+                .into_iter()
+                .find(|n| !n.is_empty())
+                .unwrap_or_default()
+                .to_string();
+            self.open_shift(OpenShiftInput {
+                staff,
+                opening_cash: None,
+                note: None,
+            })
+        })
+    }
+
     pub fn open_shift(&self, input: OpenShiftInput) -> Result<Shift, String> {
+        self.tx(|| self.open_shift_in_tx(input))
+    }
+
+    fn open_shift_in_tx(&self, input: OpenShiftInput) -> Result<Shift, String> {
         let staff = input.staff.trim().to_string();
         if staff.is_empty() {
             return Err("กรุณาระบุชื่อพนักงานเปิดกะ".to_string());
@@ -1780,6 +1972,10 @@ impl Db {
     }
 
     pub fn update_shift_opening_cash(&self, shift_id: &str, opening_cash: f64) -> Result<Shift, String> {
+        self.tx(|| self.update_shift_opening_cash_in_tx(shift_id, opening_cash))
+    }
+
+    fn update_shift_opening_cash_in_tx(&self, shift_id: &str, opening_cash: f64) -> Result<Shift, String> {
         let cash = r2(opening_cash);
         if !cash.is_finite() || cash < 0.0 {
             return Err("เงินทอนตั้งต้นต้องไม่ติดลบ".to_string());
@@ -1821,6 +2017,10 @@ impl Db {
     }
 
     pub fn close_shift(&self, input: CloseShiftInput) -> Result<Shift, String> {
+        self.tx(|| self.close_shift_in_tx(input))
+    }
+
+    fn close_shift_in_tx(&self, input: CloseShiftInput) -> Result<Shift, String> {
         let actual_cash = match input.actual_cash {
             Some(v) => {
                 let c = r2(v);
@@ -1911,6 +2111,105 @@ impl Db {
         Ok(())
     }
 
+    /// เปิดสำเนาของไฟล์สำรองและตรวจว่าใช้แทนฐานข้อมูลปัจจุบันได้จริง
+    fn open_backup_copy(&self, copy: PathBuf) -> Result<Db, String> {
+        let version: i64 = {
+            let conn = Connection::open(&copy).map_err(|_| NOT_A_BACKUP.to_string())?;
+            let check: String = conn
+                .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+                .map_err(|_| NOT_A_BACKUP.to_string())?;
+            let tables: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'
+                     AND name IN ('products','sales','sale_items','movements','shop_settings','settings','outbox')",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|_| NOT_A_BACKUP.to_string())?;
+            if check != "ok" || tables != 7 {
+                return Err(NOT_A_BACKUP.to_string());
+            }
+            conn.pragma_query_value(None, "user_version", |r| r.get(0))
+                .map_err(|_| NOT_A_BACKUP.to_string())?
+        };
+        if version > SCHEMA_VERSION {
+            return Err("ไฟล์สำรองมาจากโปรแกรมเวอร์ชันใหม่กว่า กรุณาอัปเดตโปรแกรมก่อน".to_string());
+        }
+        let bak = Db::open(copy)?;
+        if bak.shop_id() != self.shop_id() {
+            return Err("ไฟล์สำรองเป็นของคนละสาขากับที่เข้าสู่ระบบอยู่".to_string());
+        }
+        Ok(bak)
+    }
+
+    /// กู้คืนจากไฟล์สำรอง: ตรวจในสำเนาให้ผ่านก่อน แล้วค่อยสลับ ถ้าสลับไม่สำเร็จจะคืนข้อมูลเดิม
+    pub fn restore_from(&mut self, src: &Path) -> Result<(), String> {
+        self.assert_owner("กู้คืนฐานข้อมูล")?;
+        let pending = self.pending_count();
+        if pending > 0 {
+            return Err(format!(
+                "ยังมีข้อมูลรอซิงค์อยู่ {pending} รายการ กรุณาซิงค์ให้เสร็จก่อนกู้คืน"
+            ));
+        }
+        let real_src = src
+            .canonicalize()
+            .map_err(|e| format!("อ่านไฟล์สำรองไม่ได้: {e}"))?;
+        if self.path.canonicalize().is_ok_and(|p| p == real_src) {
+            return Err("ไฟล์นี้คือไฟล์ที่กำลังใช้งานอยู่".to_string());
+        }
+
+        let staged = with_suffix(&self.path, ".restoring");
+        let result = self.stage_and_swap(&real_src, &staged);
+        let _ = remove_db_files(&staged);
+        result
+    }
+
+    fn stage_and_swap(&mut self, src: &Path, staged: &Path) -> Result<(), String> {
+        remove_db_files(staged)?;
+        std::fs::copy(src, staged).map_err(|e| format!("อ่านไฟล์สำรองไม่ได้: {e}"))?;
+        let bak = self.open_backup_copy(staged.to_path_buf())?;
+        bak.tx(|| {
+            for key in DEVICE_KEYS {
+                bak.conn
+                    .execute("DELETE FROM settings WHERE key = ?1", [key])
+                    .map_err(|e| e.to_string())?;
+                let current = self.get_local(key, "");
+                if !current.is_empty() {
+                    bak.set_local(key, &current)?;
+                }
+            }
+            Ok(())
+        })?;
+        // รวม -wal กลับเข้าไฟล์หลัก เพื่อให้ย้ายไฟล์เดียวแล้วข้อมูลครบ
+        bak.conn
+            .pragma_update(None, "journal_mode", "DELETE")
+            .map_err(|e| format!("เตรียมไฟล์สำรองไม่สำเร็จ: {e}"))?;
+        drop(bak);
+
+        let previous = with_suffix(&self.path, ".before-restore");
+        remove_db_files(&previous)?;
+        self.backup(&previous)?;
+        self.close_file()?;
+        let swapped = remove_db_files(&self.path)
+            .and_then(|_| std::fs::rename(staged, &self.path).map_err(|e| e.to_string()))
+            .and_then(|_| self.reopen());
+        if let Err(e) = swapped {
+            let _ = self.close_file();
+            let undo = std::fs::copy(&previous, &self.path)
+                .map_err(|e| e.to_string())
+                .and_then(|_| self.reopen())
+                .or_else(|_| self.reopen());
+            return Err(match undo {
+                Ok(()) => format!("กู้คืนไม่สำเร็จ ข้อมูลเดิมยังอยู่ครบ: {e}"),
+                Err(u) => format!(
+                    "กู้คืนไม่สำเร็จ: {e} และเปิดข้อมูลเดิมไม่ได้: {u} (สำเนาอยู่ที่ {})",
+                    previous.display()
+                ),
+            });
+        }
+        Ok(())
+    }
+
     // ---------- sync ----------
     pub fn get_sync_config(&self) -> SyncConfig {
         SyncConfig {
@@ -1929,6 +2228,10 @@ impl Db {
     }
 
     pub fn reset_for_branch_switch(&self) -> Result<(), String> {
+        self.tx(|| self.reset_for_branch_switch_in_tx())
+    }
+
+    fn reset_for_branch_switch_in_tx(&self) -> Result<(), String> {
         self.conn
             .execute_batch(
                 "DELETE FROM products;
@@ -1938,13 +2241,17 @@ impl Db {
                  DELETE FROM shifts;
                  DELETE FROM shop_settings;
                  DELETE FROM outbox;
-                 DELETE FROM settings WHERE key LIKE 'cursor_%' OR key LIKE 'license_%' OR key IN ('shop_id','shop_code','shop_label','logged_in_user','account_role','token','last_sync','last_error');",
+                 DELETE FROM settings WHERE key LIKE 'cursor_%' OR key LIKE 'license_%' OR key IN ('shop_id','shop_code','shop_label','logged_in_user','account_role','token','last_sync','last_error','auth_required');",
             )
             .map_err(|e| format!("ล้างข้อมูลสาขาเดิมไม่สำเร็จ: {e}"))?;
         Ok(())
     }
 
     pub fn attach_shop(&self, shop: &ShopInfo) -> Result<(), String> {
+        self.tx(|| self.attach_shop_in_tx(shop))
+    }
+
+    fn attach_shop_in_tx(&self, shop: &ShopInfo) -> Result<(), String> {
         self.set_local("shop_id", &shop.id)?;
         self.set_local("shop_code", &shop.code)?;
         self.set_local("shop_label", &shop.name)?;
@@ -2004,9 +2311,15 @@ impl Db {
             .execute("DELETE FROM shop_settings WHERE shop_id = ''", [])
             .map_err(|e| e.to_string())?;
 
+        // staff แก้สินค้าไม่ได้ จึงไม่ต้องส่งสินค้าทั้งร้านขึ้นไปใหม่
+        let products_sql = if self.is_staff() {
+            "SELECT id FROM products WHERE 0"
+        } else {
+            "SELECT id FROM products"
+        };
         let mut p_stmt = self
             .conn
-            .prepare("SELECT id FROM products")
+            .prepare(products_sql)
             .map_err(|e| e.to_string())?;
         let pids: Vec<String> = p_stmt
             .query_map([], |r| r.get(0))
@@ -2029,6 +2342,22 @@ impl Db {
             .unwrap_or(0)
     }
 
+    /// มีงานที่ทำได้เฉพาะเจ้าของรอส่งอยู่ไหม (ถ้าให้ staff ส่งแทน server จะไม่รับ)
+    pub fn has_owner_only_pending(&self) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (
+                   SELECT 1 FROM outbox o
+                   LEFT JOIN sales s ON o.tbl = 'sales' AND s.id = o.row_id
+                   LEFT JOIN movements m ON o.tbl = 'movements' AND m.id = o.row_id
+                   WHERE o.tbl IN ('products', 'shop_settings') OR s.status = 'VOID' OR m.type = 'ADJUST')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    /// รายการที่รอส่ง ไม่เกิน `limit` แถวและไม่เกิน `MAX_PUSH_BYTES` (แต่อย่างน้อย 1 แถวเสมอ)
     pub fn take_pending(&self, limit: i64) -> Result<PendingBatch, String> {
         let mut stmt = self
             .conn
@@ -2040,11 +2369,12 @@ impl Db {
             .filter_map(Result::ok)
             .collect();
 
-        let count = rows.len();
-        let max_seq = rows.last().map(|r| r.0).unwrap_or(0);
+        let mut count = 0;
+        let mut max_seq = 0;
+        let mut bytes = 0;
         let mut changes: Map<String, Value> = Map::new();
 
-        for (_, tbl, row_id) in rows {
+        for (seq, tbl, row_id) in rows {
             let val_opt: Option<Value> = match tbl.as_str() {
                 "products" => self
                     .conn
@@ -2224,6 +2554,13 @@ impl Db {
                 _ => None,
             };
 
+            let size = val_opt.as_ref().map_or(0, |v| v.to_string().len());
+            if count > 0 && bytes + size > MAX_PUSH_BYTES {
+                break;
+            }
+            bytes += size;
+            count += 1;
+            max_seq = seq;
             if let Some(val) = val_opt {
                 let entry = changes.entry(tbl).or_insert_with(|| Value::Array(Vec::new()));
                 if let Some(arr) = entry.as_array_mut() {
@@ -2247,6 +2584,10 @@ impl Db {
     }
 
     pub fn apply_pulled(&self, changes: &Map<String, Value>) -> Result<bool, String> {
+        self.tx(|| self.apply_pulled_in_tx(changes))
+    }
+
+    fn apply_pulled_in_tx(&self, changes: &Map<String, Value>) -> Result<bool, String> {
         let mut any = false;
         if let Some(arr) = changes.get("products").and_then(|v| v.as_array()) {
             for r in arr {
@@ -2969,5 +3310,424 @@ mod tests {
         let sum = db.sales_summary(&SalesFilter::default()).unwrap();
         assert_eq!(sum.cash, 15.0);
         cleanup(&path);
+    }
+
+    // ---------- v2.0.9: ข้อมูลเงินและสต๊อก ----------
+    fn cash_sale(db: &Db, pid: &str, qty: i64) -> Result<Sale, String> {
+        db.create_sale(CreateSaleInput {
+            items: vec![CreateSaleItemInput {
+                product_id: pid.to_string(),
+                qty,
+            }],
+            payment: Some("CASH".into()),
+            paid: Some(10_000.0),
+            cash_amount: None,
+            transfer_amount: None,
+            discount: None,
+            note: None,
+            staff: None,
+        })
+    }
+
+    fn stock_of(db: &Db, pid: &str) -> i64 {
+        let list = db.list_products(true).unwrap();
+        list.iter().find(|p| p.id == pid).unwrap().stock_qty
+    }
+
+    fn count(db: &Db, sql: &str) -> i64 {
+        db.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    fn shift_id_of(db: &Db, sale_id: &str) -> String {
+        db.conn
+            .query_row("SELECT shift_id FROM sales WHERE id = ?1", [sale_id], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// ส่งทุกอย่างที่ค้างใน `from` เข้า `to` เหมือนผ่าน server
+    fn transfer(from: &Db, to: &Db) {
+        let batch = from.take_pending(200).unwrap();
+        to.apply_pulled(&batch.changes).unwrap();
+        from.ack_pending(batch.max_seq).unwrap();
+    }
+
+    fn fail_on_movement(db: &Db) {
+        db.conn
+            .execute_batch(
+                "CREATE TRIGGER boom BEFORE INSERT ON movements BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn failed_sale_leaves_nothing_behind() {
+        let (db, path) = temp_db();
+        let pid = add_test_product(&db, "Box", 10.0, "", 10);
+        let pending = db.pending_count();
+        fail_on_movement(&db);
+        assert!(cash_sale(&db, &pid, 3).is_err());
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM sales"), 0);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM sale_items"), 0);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM shifts"), 0);
+        assert_eq!(stock_of(&db, &pid), 10);
+        assert_eq!(db.pending_count(), pending);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn failed_void_keeps_the_bill_paid() {
+        let (db, path) = temp_db();
+        let pid = add_test_product(&db, "Box", 10.0, "", 10);
+        let sale = cash_sale(&db, &pid, 3).unwrap();
+        fail_on_movement(&db);
+        assert!(db.void_sale(&sale.id, "").is_err());
+        assert_eq!(db.get_sale(&sale.id).unwrap().unwrap().status, "PAID");
+        assert_eq!(stock_of(&db, &pid), 7);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn failed_pull_applies_nothing() {
+        let (a, pa) = temp_db();
+        let (b, pb) = temp_db();
+        add_test_product(&a, "Box", 10.0, "", 10);
+        fail_on_movement(&b);
+        assert!(b.apply_pulled(&a.take_pending(200).unwrap().changes).is_err());
+        assert_eq!(b.list_products(true).unwrap().len(), 0);
+        cleanup(&pa);
+        cleanup(&pb);
+    }
+
+    #[test]
+    fn voiding_same_bill_on_two_devices_returns_stock_once() {
+        let (a, pa) = temp_db();
+        let (b, pb) = temp_db();
+        let pid = add_test_product(&a, "Box", 10.0, "", 10);
+        let sale = cash_sale(&a, &pid, 4).unwrap();
+        transfer(&a, &b);
+        a.void_sale(&sale.id, "").unwrap();
+        b.void_sale(&sale.id, "").unwrap();
+        let (from_a, from_b) = (a.take_pending(200).unwrap(), b.take_pending(200).unwrap());
+        a.apply_pulled(&from_b.changes).unwrap();
+        b.apply_pulled(&from_a.changes).unwrap();
+        assert_eq!((stock_of(&a, &pid), stock_of(&b, &pid)), (10, 10));
+        cleanup(&pa);
+        cleanup(&pb);
+    }
+
+    #[test]
+    fn void_works_when_return_rows_already_exist() {
+        // server ไม่รับการยกเลิกจาก staff → บิลกลับเป็น PAID แต่รายการคืนสต๊อกยังค้างในเครื่อง
+        let (db, path) = temp_db();
+        let pid = add_test_product(&db, "Box", 10.0, "", 10);
+        let sale = cash_sale(&db, &pid, 4).unwrap();
+        db.void_sale(&sale.id, "").unwrap();
+        db.conn.execute("UPDATE sales SET status = 'PAID'", []).unwrap();
+        db.void_sale(&sale.id, "").unwrap();
+        assert_eq!(stock_of(&db, &pid), 10);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn deleting_a_movement_reaches_other_devices() {
+        let (a, pa) = temp_db();
+        let (b, pb) = temp_db();
+        let pid = add_test_product(&a, "Box", 10.0, "", 10);
+        transfer(&a, &b);
+        let mv = a.list_movements(MovementFilter::default()).unwrap().pop().unwrap();
+        a.delete_movement(&mv.id).unwrap();
+        assert_eq!(a.pending_count(), 1);
+        transfer(&a, &b);
+        assert_eq!((stock_of(&a, &pid), stock_of(&b, &pid)), (0, 0));
+
+        // กลับยอดซ้ำ หรือกลับยอดของรายการกลับยอด ไม่ได้ทั้งสองเครื่อง
+        let rev = format!("rev-{}", mv.id);
+        for db in [&a, &b] {
+            assert!(db.delete_movement(&mv.id).is_err());
+            assert!(db.delete_movement(&rev).is_err());
+            assert_eq!(stock_of(db, &pid), 0);
+        }
+        cleanup(&pa);
+        cleanup(&pb);
+    }
+
+    #[test]
+    fn reversed_movement_is_not_counted_in_shift_summary() {
+        let (db, path) = temp_db();
+        db.open_shift(OpenShiftInput { staff: "u1".into(), opening_cash: None, note: None })
+            .unwrap();
+        add_test_product(&db, "Box", 10.0, "", 10);
+        assert_eq!(db.get_active_shift().unwrap().unwrap().stock_in_qty, 10);
+        let mv = db.list_movements(MovementFilter::default()).unwrap().pop().unwrap();
+        db.delete_movement(&mv.id).unwrap();
+        let sh = db.get_active_shift().unwrap().unwrap();
+        assert_eq!((sh.stock_in_count, sh.stock_in_qty), (0, 0));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn sale_after_shift_close_opens_a_new_shift() {
+        let (db, path) = temp_db();
+        db.set_local("logged_in_user", "staff1").unwrap();
+        let pid = add_test_product(&db, "Box", 10.0, "", 10);
+        let first = cash_sale(&db, &pid, 1).unwrap();
+        let sh1 = db.get_active_shift().unwrap().unwrap();
+        assert_eq!(shift_id_of(&db, &first.id), sh1.id);
+        db.close_shift(CloseShiftInput { shift_id: sh1.id.clone(), actual_cash: None, note: None })
+            .unwrap();
+        let second = cash_sale(&db, &pid, 2).unwrap();
+        let sh2 = db.get_active_shift().unwrap().expect("new shift");
+        assert_ne!(sh1.id, sh2.id);
+        assert_eq!(shift_id_of(&db, &second.id), sh2.id);
+        assert_eq!((sh2.staff.as_str(), sh2.total_sales), ("staff1", 20.0));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn sale_does_not_land_in_another_users_shift() {
+        let (db, path) = temp_db();
+        db.set_local("logged_in_user", "owner1").unwrap();
+        let pid = add_test_product(&db, "Box", 10.0, "", 10);
+        cash_sale(&db, &pid, 1).unwrap();
+        let old = db.get_active_shift().unwrap().unwrap();
+
+        db.set_local("logged_in_user", "staff1").unwrap();
+        cash_sale(&db, &pid, 2).unwrap();
+        let cur = db.get_active_shift().unwrap().unwrap();
+        assert_eq!((cur.staff.as_str(), cur.total_sales), ("staff1", 20.0));
+        let old = db.list_shifts(10).unwrap().into_iter().find(|s| s.id == old.id).unwrap();
+        assert_eq!((old.status.as_str(), old.total_sales), ("CLOSED", 10.0));
+        assert!(old.note.contains("staff1"));
+        cleanup(&path);
+    }
+
+    // ---------- v2.0.9: กู้คืน สิทธิ์ และ sync ----------
+    fn login(db: &Db, user: &str, role: &str) {
+        db.set_local("token", &format!("token-{user}")).unwrap();
+        db.set_local("logged_in_user", user).unwrap();
+        db.set_local("account_role", role).unwrap();
+    }
+
+    fn sync_all(db: &Db) {
+        db.ack_pending(i64::MAX).unwrap();
+    }
+
+    fn temp_file(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("packpos-{label}-{}.db", new_uuid()))
+    }
+
+    /// กู้คืนต้องล้มเหลว โดยข้อมูลเดิมยังอยู่ครบและเปิดฐานข้อมูลครั้งถัดไปได้
+    fn assert_restore_rejected(db: &mut Db, src: &Path, reason: &str) {
+        let err = db.restore_from(src).unwrap_err();
+        assert!(err.contains(reason), "{err}");
+        assert_eq!(db.list_products(true).unwrap()[0].name, "Current");
+        assert_eq!(Db::open(db.path.clone()).unwrap().list_products(true).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn restore_rejects_bad_files_and_keeps_current_data() {
+        let (mut db, path) = temp_db();
+        add_test_product(&db, "Current", 10.0, "", 5);
+        sync_all(&db);
+
+        let garbage = temp_file("garbage");
+        std::fs::write(&garbage, b"not a database at all, just some text").unwrap();
+        assert_restore_rejected(&mut db, &garbage, "ไม่ใช่ไฟล์สำรอง");
+
+        let foreign = temp_file("foreign");
+        Connection::open(&foreign).unwrap().execute_batch("CREATE TABLE x (id); PRAGMA user_version = 9;").unwrap();
+        assert_restore_rejected(&mut db, &foreign, "ไม่ใช่ไฟล์สำรอง");
+
+        assert_restore_rejected(&mut db, &temp_file("missing"), "อ่านไฟล์สำรองไม่ได้");
+
+        let (other, live) = temp_db();
+        other.set_local("shop_id", "another-shop").unwrap();
+        let other_path = temp_file("other");
+        other.backup(&other_path).unwrap();
+        cleanup(&live);
+        assert_restore_rejected(&mut db, &other_path, "คนละสาขา");
+
+        let (newer, live) = temp_db();
+        newer.conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1).unwrap();
+        let newer_path = temp_file("newer");
+        newer.backup(&newer_path).unwrap();
+        cleanup(&live);
+        assert_restore_rejected(&mut db, &newer_path, "เวอร์ชันใหม่กว่า");
+
+        let same = db.path.clone();
+        assert_restore_rejected(&mut db, &same, "ไฟล์ที่กำลังใช้งาน");
+
+        for p in [&path, &garbage, &foreign, &other_path, &newer_path] {
+            cleanup(p);
+        }
+    }
+
+    #[test]
+    fn restore_waits_until_everything_is_synced() {
+        let (mut db, path) = temp_db();
+        add_test_product(&db, "Current", 10.0, "", 5);
+        let bak = temp_file("bak");
+        db.backup(&bak).unwrap();
+        assert_restore_rejected(&mut db, &bak, "รอซิงค์");
+        cleanup(&path);
+        cleanup(&bak);
+    }
+
+    #[test]
+    fn restore_brings_data_back_but_keeps_current_login() {
+        let (mut db, path) = temp_db();
+        login(&db, "old-owner", "owner");
+        db.set_local("printer", "OLD").unwrap();
+        db.set_local("license_json", "OLD").unwrap();
+        let pid = add_test_product(&db, "Before", 10.0, "", 5);
+        let bak = temp_file("bak");
+        db.backup(&bak).unwrap();
+        let original = std::fs::read(&bak).unwrap();
+
+        db.delete_product(&pid).unwrap();
+        login(&db, "new-owner", "owner");
+        db.set_local("printer", "NEW").unwrap();
+        db.conn.execute("DELETE FROM settings WHERE key = 'license_json'", []).unwrap();
+        sync_all(&db);
+
+        db.restore_from(&bak).unwrap();
+        assert_eq!(db.list_products(true).unwrap()[0].name, "Before");
+        let cfg = db.get_sync_config();
+        assert_eq!((cfg.token.as_str(), cfg.logged_in_user.as_str()), ("token-new-owner", "new-owner"));
+        assert_eq!(db.get_local("printer", ""), "NEW");
+        assert_eq!(db.get_local("license_json", "none"), "none");
+        assert_eq!(std::fs::read(&bak).unwrap(), original, "ไฟล์สำรองต้องไม่ถูกแก้");
+        cleanup(&path);
+        cleanup(&bak);
+        cleanup(&PathBuf::from(format!("{}.before-restore", path.display())));
+    }
+
+    #[test]
+    fn staff_cannot_restore() {
+        let (mut db, path) = temp_db();
+        add_test_product(&db, "Current", 10.0, "", 5);
+        sync_all(&db);
+        let bak = temp_file("bak");
+        db.backup(&bak).unwrap();
+        login(&db, "staff1", "staff");
+        assert_restore_rejected(&mut db, &bak, "เฉพาะเจ้าของร้าน");
+        cleanup(&path);
+        cleanup(&bak);
+    }
+
+    #[test]
+    fn staff_cannot_change_shop_data_but_can_set_printer() {
+        let (db, path) = temp_db();
+        let pid = add_test_product(&db, "Box", 10.0, "A", 5);
+        let mv = db.list_movements(MovementFilter::default()).unwrap().pop().unwrap();
+        let sale = cash_sale(&db, &pid, 1).unwrap();
+        sync_all(&db);
+        login(&db, "staff1", "staff");
+
+        let product = SaveProductInput {
+            id: Some(pid.clone()), name: "X".into(), size: None, unit: None, price: Some(1.0), min_qty: None,
+            sort_order: None, barcode: None, category: None, image: None,
+        };
+        let adjust = AddMovementInput {
+            kind: "ADJUST".into(), product_id: pid.clone(), qty: 99, person: None, note: None,
+        };
+        let promptpay = HashMap::from([("promptpay_id".to_string(), "0800000000".to_string())]);
+        assert!(db.save_product(product).is_err());
+        assert!(db.set_product_active(&pid, false).is_err());
+        assert!(db.delete_product(&pid).is_err());
+        assert!(db.add_movement(adjust).is_err());
+        assert!(db.delete_movement(&mv.id).is_err());
+        assert!(db.void_sale(&sale.id, "").is_err());
+        assert!(db.save_settings(&promptpay).is_err());
+        assert!(db.save_staff(vec!["x".into()]).is_err());
+        assert!(db.save_categories(vec!["x".into()]).is_err());
+        assert!(db.rename_category("A", "B").is_err());
+        assert!(db.delete_category("A").is_err());
+        assert!(db.set_category_products("B", vec![pid.clone()]).is_err());
+        assert_eq!(db.pending_count(), 0);
+
+        // ฟอร์มที่ส่งค่าร้านเดิมมาด้วยต้องบันทึกค่าเครื่องพิมพ์ได้
+        let mut form = db.get_settings();
+        form.insert("printer".into(), "XP-58".into());
+        db.save_settings(&form).unwrap();
+        assert_eq!(db.get_local("printer", ""), "XP-58");
+        cash_sale(&db, &pid, 1).unwrap();
+        cleanup(&path);
+    }
+
+    #[test]
+    fn push_batches_are_limited_by_size_and_send_everything() {
+        let (db, path) = temp_db();
+        for i in 0..100 {
+            let id = add_test_product(&db, &format!("P{i}"), 1.0, "", 0);
+            db.conn
+                .execute("UPDATE products SET image = ?1 WHERE id = ?2", params!["a".repeat(30_000), id])
+                .unwrap();
+        }
+        let (mut sent, mut batches) = (0, 0);
+        loop {
+            let b = db.take_pending(200).unwrap();
+            if b.count == 0 {
+                break;
+            }
+            assert!(serde_json::to_string(&b.changes).unwrap().len() < MAX_PUSH_BYTES + 1_000);
+            sent += b.changes["products"].as_array().unwrap().len();
+            batches += 1;
+            db.ack_pending(b.max_seq).unwrap();
+        }
+        assert_eq!(sent, 100);
+        assert!(batches > 1);
+
+        // แถวเดียวที่ใหญ่กว่าเพดานต้องยังส่งได้ ไม่วนค้าง
+        db.set_shop_setting("logo", &"a".repeat(MAX_PUSH_BYTES + 1)).unwrap();
+        assert_eq!(db.take_pending(200).unwrap().count, 1);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn owner_work_waiting_to_sync_is_detected() {
+        let (db, path) = temp_db();
+        let pid = add_test_product(&db, "Box", 10.0, "", 10);
+        assert!(db.has_owner_only_pending().unwrap());
+        sync_all(&db);
+        let sale = cash_sale(&db, &pid, 1).unwrap();
+        assert!(!db.has_owner_only_pending().unwrap());
+        db.void_sale(&sale.id, "").unwrap();
+        assert!(db.has_owner_only_pending().unwrap());
+        sync_all(&db);
+        db.set_shop_setting("phone", "1").unwrap();
+        assert!(db.has_owner_only_pending().unwrap());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn staff_login_does_not_push_the_whole_catalogue() {
+        let (db, path) = temp_db();
+        add_test_product(&db, "Box", 10.0, "", 0);
+        sync_all(&db);
+        let shop = ShopInfo { id: "shop-test-1".into(), code: "BP".into(), name: "x".into() };
+        login(&db, "staff1", "staff");
+        db.attach_shop(&shop).unwrap();
+        assert_eq!(db.pending_count(), 0);
+        login(&db, "owner1", "owner");
+        db.attach_shop(&shop).unwrap();
+        assert_eq!(db.pending_count(), 1);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn staff_still_receives_owner_changes() {
+        let (owner, po) = temp_db();
+        let (staff, ps) = temp_db();
+        add_test_product(&owner, "Box", 10.0, "A", 5);
+        owner.save_categories(vec!["A".into()]).unwrap();
+        owner.set_shop_setting("shop_name", "New name").unwrap();
+        login(&staff, "staff1", "staff");
+        transfer(&owner, &staff);
+        assert_eq!(staff.list_products(true).unwrap()[0].stock_qty, 5);
+        assert_eq!(staff.get_settings()["shop_name"], "New name");
+        assert_eq!(staff.list_categories(), vec!["A".to_string()]);
+        cleanup(&po);
+        cleanup(&ps);
     }
 }

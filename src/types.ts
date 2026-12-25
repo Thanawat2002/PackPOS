@@ -46,6 +46,7 @@ export interface Movement {
   name: string;
   size: string;
   unit: string;
+  can_reverse: boolean;
 }
 
 export interface SaleItem {
@@ -157,6 +158,7 @@ export interface SyncStatus {
   error: string;
   username: string;
   account_role: string;
+  auth_required: boolean;
   shop: ShopInfo | null;
   license: LicenseStatus;
   changed: boolean;

@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Package } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -10,10 +11,12 @@ import type { ShopInfo } from '@/types';
 interface LoginScreenProps {
   version: string;
   onConnected: () => void;
+  /** มีค่าเมื่อเครื่องนี้ต้องเข้าสู่ระบบใหม่ในสาขาเดิม โดยข้อมูลในเครื่องยังอยู่ */
+  relogin?: { shop: ShopInfo; username: string; pending: number; onLogout: () => void };
 }
 
-export function LoginScreen({ version, onConnected }: LoginScreenProps) {
-  const [username, setUsername] = useState('');
+export function LoginScreen({ version, onConnected, relogin }: LoginScreenProps) {
+  const [username, setUsername] = useState(relogin?.username ?? '');
   const [password, setPassword] = useState('');
   const [shops, setShops] = useState<ShopInfo[] | null>(null);
   const [shopCode, setShopCode] = useState('');
@@ -29,6 +32,20 @@ export function LoginScreen({ version, onConnected }: LoginScreenProps) {
         const list = await api.syncShops({ username: username.trim(), password });
         if (!list.length) {
           setError('ไม่พบสาขาที่สามารถเชื่อมต่อได้');
+          return;
+        }
+        if (relogin) {
+          // ต้องเป็นสาขาเดิมเท่านั้น เพราะการเปลี่ยนสาขาจะล้างข้อมูลในเครื่อง
+          if (!list.some((s) => s.code === relogin.shop.code)) {
+            setError(`บัญชีนี้ไม่มีสิทธิ์ในสาขา ${relogin.shop.name} (${relogin.shop.code})`);
+            return;
+          }
+          await api.syncConnect({
+            username: username.trim(),
+            password,
+            shop_code: relogin.shop.code,
+          });
+          onConnected();
           return;
         }
         if (list.length === 1) {
@@ -57,6 +74,22 @@ export function LoginScreen({ version, onConnected }: LoginScreenProps) {
     }
   }
 
+  async function handleLogout() {
+    if (!relogin) return;
+    if (!(await api.confirm('ข้อมูลร้านในเครื่องนี้จะถูกล้าง ต้องการออกจากระบบใช่หรือไม่?', 'ออกจากระบบ'))) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.syncLogout();
+      relogin.onLogout();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-background p-4">
       <Card className="w-full max-w-[380px]">
@@ -65,7 +98,13 @@ export function LoginScreen({ version, onConnected }: LoginScreenProps) {
             <Package className="h-6 w-6 text-emerald-700" />
             PackPOS
           </CardTitle>
-          <CardDescription>เข้าสู่ระบบเพื่อเชื่อมต่อสาขาและเริ่มใช้งาน</CardDescription>
+          <CardDescription>
+            {relogin
+              ? `เซสชันของเครื่องนี้ใช้ไม่ได้แล้ว กรุณาเข้าสู่ระบบสาขา ${relogin.shop.name} (${relogin.shop.code}) อีกครั้ง ข้อมูลในเครื่องยังอยู่ครบ${
+                  relogin.pending > 0 ? ` และมี ${relogin.pending} รายการรอส่ง` : ''
+                }`
+              : 'เข้าสู่ระบบเพื่อเชื่อมต่อสาขาและเริ่มใช้งาน'}
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="grid gap-3">
@@ -126,6 +165,11 @@ export function LoginScreen({ version, onConnected }: LoginScreenProps) {
                 {busy ? 'กำลังเชื่อมต่อ...' : shops ? 'เชื่อมต่อสาขานี้' : 'เข้าสู่ระบบ'}
               </Button>
             </div>
+            {relogin && relogin.pending === 0 && (
+              <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={handleLogout}>
+                ออกจากระบบและล้างข้อมูลในเครื่อง
+              </Button>
+            )}
             <div className="pt-1 text-center text-xs text-muted-foreground">
               PackPOS v{version} · by Thanawat
             </div>
@@ -133,5 +177,45 @@ export function LoginScreen({ version, onConnected }: LoginScreenProps) {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+interface ReloginScreenProps {
+  open: boolean;
+  version: string;
+  shop: ShopInfo | null;
+  username: string;
+  pending: number;
+  onConnected: () => void;
+  onLogout: () => void;
+}
+
+/** คลุมทั้งจอโดยไม่ปิดหน้าข้างหลัง ตะกร้าที่ขายค้างอยู่จึงไม่หาย */
+export function ReloginScreen({
+  open,
+  version,
+  shop,
+  username,
+  pending,
+  onConnected,
+  onLogout,
+}: ReloginScreenProps) {
+  if (!shop) return null;
+  return (
+    <DialogPrimitive.Root open={open}>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Content
+          aria-describedby={undefined}
+          className="fixed inset-0 z-[60] overflow-y-auto bg-background focus:outline-none"
+        >
+          <DialogPrimitive.Title className="sr-only">เข้าสู่ระบบอีกครั้ง</DialogPrimitive.Title>
+          <LoginScreen
+            version={version}
+            onConnected={onConnected}
+            relogin={{ shop, username, pending, onLogout }}
+          />
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
   );
 }

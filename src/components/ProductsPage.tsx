@@ -184,7 +184,7 @@ function ComboInput({
 interface ProductsPageProps {
   products: Product[];
   categories: string[];
-  canDelete: boolean;
+  canEdit: boolean;
   readOnly: boolean;
   onRefresh: () => void;
 }
@@ -192,7 +192,7 @@ interface ProductsPageProps {
 export function ProductsPage({
   products,
   categories,
-  canDelete,
+  canEdit,
   readOnly,
   onRefresh,
 }: ProductsPageProps) {
@@ -358,27 +358,29 @@ export function ProductsPage({
             <Download className="h-4 w-4" />
             CSV
           </Button>
-          <Button
-            size="sm"
-            className="h-10 rounded-xl bg-emerald-600 px-3.5 text-white hover:bg-emerald-700"
-            disabled={readOnly}
-            onClick={() =>
-              setEditing({
-                name: '',
-                size: '',
-                unit: 'ชิ้น',
-                price: '',
-                min_qty: '0',
-                sort_order: '0',
-                barcode: '',
-                category: '',
-                image: '',
-              })
-            }
-          >
-            <Plus className="h-4 w-4" />
-            เพิ่มสินค้า
-          </Button>
+          {canEdit && (
+            <Button
+              size="sm"
+              className="h-10 rounded-xl bg-emerald-600 px-3.5 text-white hover:bg-emerald-700"
+              disabled={readOnly}
+              onClick={() =>
+                setEditing({
+                  name: '',
+                  size: '',
+                  unit: 'ชิ้น',
+                  price: '',
+                  min_qty: '0',
+                  sort_order: '0',
+                  barcode: '',
+                  category: '',
+                  image: '',
+                })
+              }
+            >
+              <Plus className="h-4 w-4" />
+              เพิ่มสินค้า
+            </Button>
+          )}
         </div>
       </div>
 
@@ -431,36 +433,38 @@ export function ProductsPage({
                   </Badge>
                 </div>
                 <div className="flex items-center gap-1">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-8 rounded-lg"
-                    disabled={readOnly}
-                    onClick={() => openEdit(p)}
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    แก้
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-8 rounded-lg px-2 text-xs"
-                    disabled={readOnly}
-                    onClick={() => toggleActive(p)}
-                  >
-                    {p.active ? 'ปิด' : 'เปิด'}
-                  </Button>
-                  {canDelete && (
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8 rounded-lg text-red-600 hover:bg-red-50 hover:text-red-700"
-                      title="ลบสินค้า"
-                      disabled={readOnly}
-                      onClick={() => handleDelete(p)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
+                  {canEdit && (
+                    <>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-8 rounded-lg"
+                        disabled={readOnly}
+                        onClick={() => openEdit(p)}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        แก้
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-8 rounded-lg px-2 text-xs"
+                        disabled={readOnly}
+                        onClick={() => toggleActive(p)}
+                      >
+                        {p.active ? 'ปิด' : 'เปิด'}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 rounded-lg text-red-600 hover:bg-red-50 hover:text-red-700"
+                        title="ลบสินค้า"
+                        disabled={readOnly}
+                        onClick={() => handleDelete(p)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </>
                   )}
                 </div>
               </div>
@@ -531,34 +535,36 @@ export function ProductsPage({
                       </Badge>
                     </TableCell>
                     <TableCell className="space-x-1.5 text-right">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={readOnly}
-                        onClick={() => openEdit(p)}
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                        แก้ไข
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={readOnly}
-                        onClick={() => toggleActive(p)}
-                      >
-                        {p.active ? 'ปิดขาย' : 'เปิดขาย'}
-                      </Button>
-                      {canDelete && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="text-red-600 hover:bg-red-50 hover:text-red-700"
-                          disabled={readOnly}
-                          onClick={() => handleDelete(p)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          ลบ
-                        </Button>
+                      {canEdit && (
+                        <>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={readOnly}
+                            onClick={() => openEdit(p)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            แก้ไข
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={readOnly}
+                            onClick={() => toggleActive(p)}
+                          >
+                            {p.active ? 'ปิดขาย' : 'เปิดขาย'}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                            disabled={readOnly}
+                            onClick={() => handleDelete(p)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            ลบ
+                          </Button>
+                        </>
                       )}
                     </TableCell>
                   </TableRow>
