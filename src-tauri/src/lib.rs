@@ -127,9 +127,6 @@ fn delete_product(state: State<'_, AppState>, app: AppHandle, id: String) -> Res
     {
         let guard = state.db.lock().map_err(|_| "DB lock error")?;
         license::assert_writable(&guard)?;
-        if guard.get_sync_config().account_role == "staff" {
-            return Err("เฉพาะเจ้าของร้านเท่านั้นที่ลบสินค้าได้".to_string());
-        }
         guard.delete_product(&id)?;
     }
     spawn_kick_sync(&state, app);
@@ -138,20 +135,14 @@ fn delete_product(state: State<'_, AppState>, app: AppHandle, id: String) -> Res
 
 // ---------- Movements ----------
 #[tauri::command]
-async fn delete_movement(
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<(), String> {
+fn delete_movement(state: State<'_, AppState>, app: AppHandle, id: String) -> Result<(), String> {
     {
         let guard = state.db.lock().map_err(|_| "DB lock error")?;
         license::assert_writable(&guard)?;
-        if guard.get_sync_config().account_role == "staff" {
-            return Err("เฉพาะเจ้าของร้านเท่านั้นที่ลบความเคลื่อนไหวสต๊อกได้".to_string());
-        }
+        guard.delete_movement(&id)?;
     }
-    sync::delete_movement_remote(&state.db, &id).await?;
-    let guard = state.db.lock().map_err(|_| "DB lock error")?;
-    guard.delete_movement(&id)
+    spawn_kick_sync(&state, app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -163,9 +154,6 @@ fn add_movement(
     let mv = {
         let guard = state.db.lock().map_err(|_| "DB lock error")?;
         license::assert_writable(&guard)?;
-        if movement.kind == "ADJUST" && guard.get_sync_config().account_role == "staff" {
-            return Err("เฉพาะเจ้าของร้านเท่านั้นที่ปรับยอดสต๊อกได้".to_string());
-        }
         guard.add_movement(movement)?
     };
     spawn_kick_sync(&state, app);
@@ -277,9 +265,6 @@ fn void_sale(
     let voided = {
         let guard = state.db.lock().map_err(|_| "DB lock error")?;
         license::assert_writable(&guard)?;
-        if guard.get_sync_config().account_role == "staff" {
-            return Err("เฉพาะเจ้าของร้านและผู้ดูแลระบบเท่านั้นที่ยกเลิกบิลได้".to_string());
-        }
         guard.void_sale(&id, &reason)?
     };
     spawn_kick_sync(&state, app);
@@ -491,6 +476,8 @@ async fn sync_connect(
     app: AppHandle,
     input: ConnectInput,
 ) -> Result<ConnectResult, String> {
+    // กันรอบ sync เบื้องหลังที่ถือ token เก่าทำงานซ้อนกับการเข้าสู่ระบบ
+    let _lock = state.sync_lock.lock().await;
     sync::connect(&state.db, &app, input).await
 }
 
@@ -505,7 +492,8 @@ async fn sync_logout(state: State<'_, AppState>, app: AppHandle) -> Result<bool,
     let pending_before = {
         let guard = state.db.lock().map_err(|_| "DB lock error")?;
         let is_staff = guard.get_sync_config().account_role == "staff";
-        if is_staff {
+        // ถ้า server ไม่รับเครื่องนี้แล้ว สรุปยอดก็ส่งขึ้นไปไม่ได้ จึงไม่บังคับ
+        if is_staff && guard.get_local("auth_required", "") != "1" {
             if let Some(sh) = guard.get_active_shift()? {
                 return Err(format!(
                     "ยังมีรอบการทำงานของ \"{}\" เปิดอยู่ กรุณากดสรุปยอดก่อนออกจากระบบ",
@@ -626,26 +614,17 @@ fn db_backup(state: State<'_, AppState>, dest: String) -> Result<String, String>
 }
 
 #[tauri::command]
-fn db_restore(state: State<'_, AppState>, src: String) -> Result<String, String> {
-    let mut guard = state.db.lock().map_err(|_| "DB lock error")?;
-    let file = guard.path.clone();
-    let backup_path = PathBuf::from(format!("{}.before-restore", file.display()));
-    guard.backup(&backup_path)?;
-    guard.close_file()?;
-    for ext in ["", "-wal", "-shm"] {
-        let p = PathBuf::from(format!("{}{ext}", file.display()));
-        if let Err(e) = std::fs::remove_file(&p) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                let _ = guard.reopen();
-                return Err(format!("ลบฐานข้อมูลเก่าก่อนกู้คืนไม่สำเร็จ: {e}"));
-            }
-        }
+async fn db_restore(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    src: String,
+) -> Result<String, String> {
+    {
+        let _sync_lock = state.sync_lock.lock().await;
+        let mut guard = state.db.lock().map_err(|_| "DB lock error")?;
+        guard.restore_from(std::path::Path::new(&src))?;
     }
-    if let Err(e) = std::fs::copy(&src, &file) {
-        let _ = guard.reopen();
-        return Err(format!("กู้คืนไฟล์ไม่สำเร็จ: {e}"));
-    }
-    guard.reopen()?;
+    spawn_kick_sync(&state, app);
     Ok(src)
 }
 

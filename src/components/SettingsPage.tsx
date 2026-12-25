@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   ClipboardCheck,
   DatabaseBackup,
@@ -17,6 +17,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { api } from '@/lib/api';
+import { mergeEdits } from '@/lib/form';
 import { PLAN_TH } from '@/lib/format';
 import { buildReceipt } from '@/lib/slip';
 import type { LicenseStatus, SettingsMap, Shift, VatMode } from '@/types';
@@ -65,12 +66,20 @@ export function SettingsPage({
   const [licCode, setLicCode] = useState('');
   const [busy, setBusy] = useState(false);
 
+  // sync โหลดค่าใหม่ได้ระหว่างที่ผู้ใช้กำลังพิมพ์ จึงต้องไม่ทับช่องที่แก้ค้างไว้
+  const baseForm = useRef(settings);
   useEffect(() => {
-    setForm(settings);
+    const base = baseForm.current;
+    baseForm.current = settings;
+    setForm((prev) => mergeEdits(prev, base, settings));
   }, [settings]);
 
+  const baseStaff = useRef(staffText);
   useEffect(() => {
-    setStaffText(staffList.join('\n'));
+    const base = baseStaff.current;
+    const next = staffList.join('\n');
+    baseStaff.current = next;
+    setStaffText((prev) => (prev === base ? next : prev));
   }, [staffList]);
 
   useEffect(() => {
@@ -97,12 +106,18 @@ export function SettingsPage({
     e.preventDefault();
     setBusy(true);
     try {
-      await api.saveSettings(form);
-      const names = staffText
-        .split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      await api.saveStaff(names);
+      if (isStaff) {
+        const { printer, paper_width, auto_print } = form;
+        await api.saveSettings({ printer, paper_width, auto_print });
+      } else {
+        await api.saveSettings(form);
+        const names = staffText
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        await api.saveStaff(names);
+        setStaffText(names.join('\n'));
+      }
       toast.success('บันทึกการตั้งค่าแล้ว');
       onRefresh();
     } catch (err) {
@@ -218,132 +233,134 @@ export function SettingsPage({
   return (
     <div className="space-y-4">
       <form onSubmit={handleSaveSettings} className="space-y-4">
-        <Card>
-          <CardHeader>
-            <CardTitle>ข้อมูลร้านและใบเสร็จ</CardTitle>
-            <CardDescription>ซิงค์ร่วมกันทุกเครื่องในสาขาเดียวกัน</CardDescription>
-          </CardHeader>
-          <CardContent className="grid gap-3 sm:grid-cols-2">
-            <label className="grid gap-1 text-xs font-medium text-slate-600">
-              ชื่อร้าน (หัวใบเสร็จ)
-              <Input
-                value={form.shop_name}
-                onChange={(e) => setForm({ ...form, shop_name: e.target.value })}
-              />
-            </label>
-            <label className="grid gap-1 text-xs font-medium text-slate-600">
-              เบอร์โทร
-              <Input
-                value={form.phone}
-                onChange={(e) => setForm({ ...form, phone: e.target.value })}
-              />
-            </label>
-            <label className="grid gap-1 text-xs font-medium text-slate-600 sm:col-span-2">
-              ที่อยู่ร้าน
-              <Input
-                value={form.address}
-                onChange={(e) => setForm({ ...form, address: e.target.value })}
-              />
-            </label>
-            <label className="grid gap-1 text-xs font-medium text-slate-600">
-              เลขประจำตัวผู้เสียภาษี (Tax ID)
-              <Input
-                value={form.tax_id}
-                onChange={(e) => setForm({ ...form, tax_id: e.target.value })}
-              />
-            </label>
-            <label className="grid gap-1 text-xs font-medium text-slate-600">
-              ภาษีมูลค่าเพิ่ม (VAT 7%)
-              <Select
-                value={form.vat_mode}
-                onChange={(e) => setForm({ ...form, vat_mode: e.target.value as VatMode })}
-              >
-                <option value="NONE">ไม่คิด VAT</option>
-                <option value="INCLUDED">ราคารวม VAT 7% แล้ว</option>
-                <option value="EXCLUDED">บวก VAT 7% เพิ่มจากราคาสินค้า</option>
-              </Select>
-            </label>
-            <label className="grid gap-1 text-xs font-medium text-slate-600 sm:col-span-2">
-              รหัสพร้อมเพย์ (Dynamic PromptPay QR ล็อกยอดโอนอัตโนมัติ)
-              <Input
-                value={form.promptpay_id}
-                onChange={(e) => setForm({ ...form, promptpay_id: e.target.value })}
-                placeholder="เบอร์มือถือ 10 หลัก (08xxxxxxxx) หรือ เลขบัตรประชาชน / Tax ID 13 หลัก"
-                className="font-mono"
-              />
-            </label>
-            <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:col-span-2">
-              <Checkbox
-                checked={form.show_qr !== '0'}
-                onCheckedChange={(v) => setForm({ ...form, show_qr: v ? '1' : '0' })}
-              />
-              <div className="text-xs">
-                <div className="font-semibold text-slate-800">แสดง QR Code พร้อมเพย์หน้าขาย</div>
-                <div className="text-slate-500">
-                  ปิดได้หากร้านมีป้าย QR Code แปะไว้หน้าร้านอยู่แล้ว
+        {!isStaff && (
+          <Card>
+            <CardHeader>
+              <CardTitle>ข้อมูลร้านและใบเสร็จ</CardTitle>
+              <CardDescription>ซิงค์ร่วมกันทุกเครื่องในสาขาเดียวกัน</CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-3 sm:grid-cols-2">
+              <label className="grid gap-1 text-xs font-medium text-slate-600">
+                ชื่อร้าน (หัวใบเสร็จ)
+                <Input
+                  value={form.shop_name}
+                  onChange={(e) => setForm({ ...form, shop_name: e.target.value })}
+                />
+              </label>
+              <label className="grid gap-1 text-xs font-medium text-slate-600">
+                เบอร์โทร
+                <Input
+                  value={form.phone}
+                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                />
+              </label>
+              <label className="grid gap-1 text-xs font-medium text-slate-600 sm:col-span-2">
+                ที่อยู่ร้าน
+                <Input
+                  value={form.address}
+                  onChange={(e) => setForm({ ...form, address: e.target.value })}
+                />
+              </label>
+              <label className="grid gap-1 text-xs font-medium text-slate-600">
+                เลขประจำตัวผู้เสียภาษี (Tax ID)
+                <Input
+                  value={form.tax_id}
+                  onChange={(e) => setForm({ ...form, tax_id: e.target.value })}
+                />
+              </label>
+              <label className="grid gap-1 text-xs font-medium text-slate-600">
+                ภาษีมูลค่าเพิ่ม (VAT 7%)
+                <Select
+                  value={form.vat_mode}
+                  onChange={(e) => setForm({ ...form, vat_mode: e.target.value as VatMode })}
+                >
+                  <option value="NONE">ไม่คิด VAT</option>
+                  <option value="INCLUDED">ราคารวม VAT 7% แล้ว</option>
+                  <option value="EXCLUDED">บวก VAT 7% เพิ่มจากราคาสินค้า</option>
+                </Select>
+              </label>
+              <label className="grid gap-1 text-xs font-medium text-slate-600 sm:col-span-2">
+                รหัสพร้อมเพย์ (Dynamic PromptPay QR ล็อกยอดโอนอัตโนมัติ)
+                <Input
+                  value={form.promptpay_id}
+                  onChange={(e) => setForm({ ...form, promptpay_id: e.target.value })}
+                  placeholder="เบอร์มือถือ 10 หลัก (08xxxxxxxx) หรือ เลขบัตรประชาชน / Tax ID 13 หลัก"
+                  className="font-mono"
+                />
+              </label>
+              <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:col-span-2">
+                <Checkbox
+                  checked={form.show_qr !== '0'}
+                  onCheckedChange={(v) => setForm({ ...form, show_qr: v ? '1' : '0' })}
+                />
+                <div className="text-xs">
+                  <div className="font-semibold text-slate-800">แสดง QR Code พร้อมเพย์หน้าขาย</div>
+                  <div className="text-slate-500">
+                    ปิดได้หากร้านมีป้าย QR Code แปะไว้หน้าร้านอยู่แล้ว
+                  </div>
+                </div>
+              </label>
+              <label className="grid gap-1 text-xs font-medium text-slate-600 sm:col-span-2">
+                ข้อความท้ายใบเสร็จ
+                <Input
+                  value={form.footer}
+                  onChange={(e) => setForm({ ...form, footer: e.target.value })}
+                />
+              </label>
+
+              <div className="space-y-1.5">
+                <div className="text-xs font-medium text-slate-600">โลโก้หัวใบเสร็จ</div>
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(e) => handleImageUpload('logo', e)}
+                  />
+                  {form.logo && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setForm({ ...form, logo: '' })}
+                    >
+                      ลบ
+                    </Button>
+                  )}
                 </div>
               </div>
-            </label>
-            <label className="grid gap-1 text-xs font-medium text-slate-600 sm:col-span-2">
-              ข้อความท้ายใบเสร็จ
-              <Input
-                value={form.footer}
-                onChange={(e) => setForm({ ...form, footer: e.target.value })}
-              />
-            </label>
 
-            <div className="space-y-1.5">
-              <div className="text-xs font-medium text-slate-600">โลโก้หัวใบเสร็จ</div>
-              <div className="flex items-center gap-2">
+              <div className="space-y-1.5">
+                <div className="text-xs font-medium text-slate-600">QR Code ท้ายใบเสร็จ</div>
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(e) => handleImageUpload('qr_image', e)}
+                  />
+                  {form.qr_image && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setForm({ ...form, qr_image: '' })}
+                    >
+                      ลบ
+                    </Button>
+                  )}
+                </div>
                 <Input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={(e) => handleImageUpload('logo', e)}
+                  value={form.qr_label}
+                  onChange={(e) => setForm({ ...form, qr_label: e.target.value })}
+                  placeholder="ข้อความใต้ QR (เช่น สแกนแอดไลน์ร้าน)"
                 />
-                {form.logo && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setForm({ ...form, logo: '' })}
-                  >
-                    ลบ
-                  </Button>
-                )}
               </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="text-xs font-medium text-slate-600">QR Code ท้ายใบเสร็จ</div>
-              <div className="flex items-center gap-2">
-                <Input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={(e) => handleImageUpload('qr_image', e)}
-                />
-                {form.qr_image && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setForm({ ...form, qr_image: '' })}
-                  >
-                    ลบ
-                  </Button>
-                )}
-              </div>
-              <Input
-                value={form.qr_label}
-                onChange={(e) => setForm({ ...form, qr_label: e.target.value })}
-                placeholder="ข้อความใต้ QR (เช่น สแกนแอดไลน์ร้าน)"
-              />
-            </div>
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
+        )}
 
         <Card>
           <CardHeader>
-            <CardTitle>เครื่องพิมพ์และรายชื่อพนักงาน</CardTitle>
+            <CardTitle>{isStaff ? 'เครื่องพิมพ์' : 'เครื่องพิมพ์และรายชื่อพนักงาน'}</CardTitle>
           </CardHeader>
           <CardContent className="grid gap-3 sm:grid-cols-2">
             <label className="grid gap-1 text-xs font-medium text-slate-600">
@@ -384,16 +401,18 @@ export function SettingsPage({
                 </div>
               </div>
             </label>
-            <label className="grid gap-1 text-xs font-medium text-slate-600 sm:col-span-2">
-              รายชื่อพนักงาน (1 บรรทัดต่อ 1 คน)
-              <textarea
-                rows={3}
-                value={staffText}
-                onChange={(e) => setStaffText(e.target.value)}
-                className="w-full rounded-md border border-input bg-card px-3 py-2 text-sm focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/20"
-                placeholder="เช่น&#10;สมชาย&#10;สมหญิง"
-              />
-            </label>
+            {!isStaff && (
+              <label className="grid gap-1 text-xs font-medium text-slate-600 sm:col-span-2">
+                รายชื่อพนักงาน (1 บรรทัดต่อ 1 คน)
+                <textarea
+                  rows={3}
+                  value={staffText}
+                  onChange={(e) => setStaffText(e.target.value)}
+                  className="w-full rounded-md border border-input bg-card px-3 py-2 text-sm focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/20"
+                  placeholder="เช่น&#10;สมชาย&#10;สมหญิง"
+                />
+              </label>
+            )}
             <div className="flex flex-wrap gap-2 sm:col-span-2">
               <Button type="submit" disabled={busy}>
                 บันทึกการตั้งค่า
@@ -499,10 +518,12 @@ export function SettingsPage({
             <DatabaseBackup className="h-4 w-4" />
             สำรองฐานข้อมูล (.db)
           </Button>
-          <Button variant="outline" onClick={handleRestore}>
-            <Upload className="h-4 w-4" />
-            กู้คืนฐานข้อมูล
-          </Button>
+          {!isStaff && (
+            <Button variant="outline" onClick={handleRestore}>
+              <Upload className="h-4 w-4" />
+              กู้คืนฐานข้อมูล
+            </Button>
+          )}
           <Button variant="outline" onClick={onCheckUpdate}>
             <RefreshCw className="h-4 w-4" />
             เช็กอัปเดตโปรแกรม

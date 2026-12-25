@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 
-use crate::db::{Db, OpenShiftInput, ShopInfo, SyncConfig, SYNC_TABLE_NAMES};
+use crate::db::{Db, ShopInfo, SyncConfig, SYNC_TABLE_NAMES};
 use crate::license::{self, LicenseStatus};
 
 const DEFAULT_SERVER_URL: &str = "https://packpos-sync.fippo.workers.dev";
@@ -29,6 +29,8 @@ pub struct SyncStatus {
     pub error: String,
     pub username: String,
     pub account_role: String,
+    /// server ไม่รับกุญแจของเครื่องนี้แล้ว ต้อง login ใหม่ (ข้อมูลและบิลที่รอส่งยังอยู่)
+    pub auth_required: bool,
     pub shop: Option<ShopInfo>,
     pub license: LicenseStatus,
     pub changed: bool,
@@ -62,17 +64,24 @@ fn http_client() -> Result<Client, String> {
         .map_err(|e| format!("HTTP client error: {e}"))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ErrKind {
+    Offline,
+    Unauthorized,
+    Other,
+}
+
 async fn api_call(
     base_url: &str,
     token: &str,
     path: &str,
     body: Option<Value>,
-) -> Result<Value, (bool, String)> {
+) -> Result<Value, (ErrKind, String)> {
     let base = base_url.trim().trim_end_matches('/');
     if !base.starts_with("http://") && !base.starts_with("https://") {
-        return Err((false, "URL ต้องขึ้นต้นด้วย http:// หรือ https://".to_string()));
+        return Err((ErrKind::Other, "URL ต้องขึ้นต้นด้วย http:// หรือ https://".to_string()));
     }
-    let client = http_client().map_err(|e| (false, e))?;
+    let client = http_client().map_err(|e| (ErrKind::Other, e))?;
     let url = format!("{base}/api{path}");
     let mut req = if body.is_some() {
         client.post(&url)
@@ -89,7 +98,7 @@ async fn api_call(
     let res = req
         .send()
         .await
-        .map_err(|_| (true, "เชื่อมต่ออินเทอร์เน็ตไม่ได้".to_string()))?;
+        .map_err(|_| (ErrKind::Offline, "เชื่อมต่ออินเทอร์เน็ตไม่ได้".to_string()))?;
     let status = res.status();
     let data: Value = res.json().await.unwrap_or_else(|_| json!({}));
     if !status.is_success() || !data.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -98,7 +107,12 @@ async fn api_call(
             .and_then(|v| v.as_str())
             .unwrap_or("ไม่สามารถเชื่อมต่อระบบได้")
             .to_string();
-        return Err((false, msg));
+        let kind = if status == reqwest::StatusCode::UNAUTHORIZED {
+            ErrKind::Unauthorized
+        } else {
+            ErrKind::Other
+        };
+        return Err((kind, msg));
     }
     Ok(data)
 }
@@ -117,6 +131,7 @@ pub fn build_status(db: &Db, state: &str, error: &str, changed: bool) -> SyncSta
         error: error.to_string(),
         username: cfg.logged_in_user,
         account_role: cfg.account_role,
+        auth_required: db.get_local("auth_required", "") == "1",
         shop: if cfg.shop_id.is_empty() {
             None
         } else {
@@ -234,44 +249,38 @@ pub async fn connect(
         if switching {
             let backup_path = std::path::PathBuf::from(format!("{}.before-switch", guard.path.display()));
             let _ = guard.backup(&backup_path);
-            guard.reset_for_branch_switch()?;
+        } else if account_role == "staff" && !guard.is_staff() && guard.has_owner_only_pending()? {
+            return Err(
+                "เครื่องนี้มีรายการของเจ้าของร้านรอส่งอยู่ กรุณาให้เจ้าของร้านเข้าสู่ระบบก่อน 1 ครั้ง"
+                    .to_string(),
+            );
         }
-        guard.set_local("server_url", &srv)?;
-        guard.set_local("token", token)?;
-        guard.set_local("device_no", &device_no.to_string())?;
-        guard.set_local("logged_in_user", &logged_user)?;
-        guard.set_local("account_role", &account_role)?;
-        guard.set_local("last_error", "")?;
-        if let Some(lic) = res.get("license") {
-            license::save_license(&guard, lic);
-        }
-        guard.attach_shop(&shop)?;
+        guard.tx(|| {
+            if switching {
+                guard.reset_for_branch_switch()?;
+            }
+            guard.set_local("server_url", &srv)?;
+            guard.set_local("token", token)?;
+            guard.set_local("device_no", &device_no.to_string())?;
+            guard.set_local("logged_in_user", &logged_user)?;
+            guard.set_local("account_role", &account_role)?;
+            guard.set_local("auth_required", "")?;
+            guard.set_local("last_error", "")?;
+            if let Some(lic) = res.get("license") {
+                license::save_license(&guard, lic);
+            }
+            guard.attach_shop(&shop)
+        })?;
     }
 
     let _ = sync_now(db, app).await;
 
-    // เริ่มบันทึกเวลาเข้างาน (Work Log) อัตโนมัติทันทีตั้งแต่เข้าสู่ระบบ
+    // เริ่มบันทึกเวลาเข้างาน (Work Log) ทันทีตั้งแต่เข้าสู่ระบบ และปิดกะที่ผู้ใช้คนก่อนเปิดค้างไว้
     if !logged_user.is_empty() {
-        let auto_opened = {
-            if let Ok(guard) = db.lock() {
-                if license::assert_writable(&guard).is_ok()
-                    && guard.get_active_shift().ok().flatten().is_none()
-                {
-                    guard
-                        .open_shift(OpenShiftInput {
-                            staff: logged_user.clone(),
-                            opening_cash: Some(0.0),
-                            note: Some(String::new()),
-                        })
-                        .is_ok()
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        };
-        if auto_opened {
+        let ready = db.lock().is_ok_and(|guard| {
+            license::assert_writable(&guard).is_ok() && guard.ensure_shift("").is_ok()
+        });
+        if ready {
             let _ = sync_now(db, app).await;
         }
     }
@@ -316,37 +325,6 @@ pub async fn refresh_license(db: &Arc<Mutex<Db>>, app: &AppHandle) -> Result<Lic
     Ok(st)
 }
 
-pub async fn delete_movement_remote(db: &Arc<Mutex<Db>>, id: &str) -> Result<(), String> {
-    let cfg = {
-        let guard = db.lock().map_err(|_| "DB lock error")?;
-        guard.get_sync_config()
-    };
-    if cfg.server_url.is_empty() || cfg.token.is_empty() || cfg.shop_id.is_empty() {
-        return Ok(());
-    }
-    let base = cfg.server_url.trim().trim_end_matches('/');
-    let client = http_client()?;
-    let url = format!("{base}/api/movements/{id}");
-    let res = client
-        .delete(&url)
-        .header("x-app-version", env!("CARGO_PKG_VERSION"))
-        .header("authorization", format!("Bearer {}", cfg.token))
-        .send()
-        .await
-        .map_err(|_| "เชื่อมต่ออินเทอร์เน็ตไม่ได้ (ต้องออนไลน์เพื่อลบข้อมูลบนเซิร์ฟเวอร์ด้วย)".to_string())?;
-    let status = res.status();
-    let data: Value = res.json().await.unwrap_or_else(|_| json!({}));
-    if !status.is_success() || !data.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-        let msg = data
-            .get("error")
-            .and_then(|v| v.as_str())
-            .unwrap_or("ลบรายการบนเซิร์ฟเวอร์ไม่สำเร็จ")
-            .to_string();
-        return Err(msg);
-    }
-    Ok(())
-}
-
 pub async fn redeem_license(
     db: &Arc<Mutex<Db>>,
     app: &AppHandle,
@@ -388,11 +366,11 @@ pub async fn redeem_license(
     Ok(st)
 }
 
-async fn push_all(db: &Arc<Mutex<Db>>, cfg: &SyncConfig) -> Result<(), (bool, String)> {
+async fn push_all(db: &Arc<Mutex<Db>>, cfg: &SyncConfig) -> Result<(), (ErrKind, String)> {
     loop {
         let batch = {
-            let guard = db.lock().map_err(|_| (false, "DB lock error".to_string()))?;
-            guard.take_pending(PUSH_BATCH).map_err(|e| (false, e))?
+            let guard = db.lock().map_err(|_| (ErrKind::Other, "DB lock error".to_string()))?;
+            guard.take_pending(PUSH_BATCH).map_err(|e| (ErrKind::Other, e))?
         };
         if batch.count == 0 {
             return Ok(());
@@ -406,16 +384,16 @@ async fn push_all(db: &Arc<Mutex<Db>>, cfg: &SyncConfig) -> Result<(), (bool, St
             )
             .await?;
         }
-        let guard = db.lock().map_err(|_| (false, "DB lock error".to_string()))?;
-        guard.ack_pending(batch.max_seq).map_err(|e| (false, e))?;
+        let guard = db.lock().map_err(|_| (ErrKind::Other, "DB lock error".to_string()))?;
+        guard.ack_pending(batch.max_seq).map_err(|e| (ErrKind::Other, e))?;
     }
 }
 
-async fn pull_all(db: &Arc<Mutex<Db>>, cfg: &SyncConfig) -> Result<bool, (bool, String)> {
+async fn pull_all(db: &Arc<Mutex<Db>>, cfg: &SyncConfig) -> Result<bool, (ErrKind, String)> {
     let mut changed = false;
     loop {
         let cursors: Map<String, Value> = {
-            let guard = db.lock().map_err(|_| (false, "DB lock error".to_string()))?;
+            let guard = db.lock().map_err(|_| (ErrKind::Other, "DB lock error".to_string()))?;
             SYNC_TABLE_NAMES
                 .iter()
                 .map(|t| ((*t).to_string(), json!(guard.get_cursor(t))))
@@ -430,25 +408,34 @@ async fn pull_all(db: &Arc<Mutex<Db>>, cfg: &SyncConfig) -> Result<bool, (bool, 
         .await?;
 
         {
-            let guard = db.lock().map_err(|_| (false, "DB lock error".to_string()))?;
+            let guard = db.lock().map_err(|_| (ErrKind::Other, "DB lock error".to_string()))?;
             if let Some(u) = res["username"].as_str().filter(|s| !s.trim().is_empty()) {
                 let _ = guard.set_local("logged_in_user", u.trim());
+            }
+            if let Some(role) = res["account_role"].as_str().filter(|s| !s.trim().is_empty()) {
+                let _ = guard.set_local("account_role", role.trim());
             }
             if let Some(lic) = res.get("license") {
                 license::save_license(&guard, lic);
             }
-            if let Some(ch) = res.get("changes").and_then(|v| v.as_object()) {
-                if guard.apply_pulled(ch).map_err(|e| (false, e))? {
-                    changed = true;
-                }
-            }
-            if let Some(cs) = res.get("cursors").and_then(|v| v.as_object()) {
-                for (t, v) in cs {
-                    if let Some(n) = v.as_i64() {
-                        guard.set_cursor(t, n).map_err(|e| (false, e))?;
+            // ข้อมูลกับ cursor ต้องบันทึกพร้อมกัน ไม่งั้นแถวที่ยังไม่ได้เขียนจะถูกข้ามไปถาวร
+            let applied = guard
+                .tx(|| {
+                    let applied = match res.get("changes").and_then(|v| v.as_object()) {
+                        Some(ch) => guard.apply_pulled(ch)?,
+                        None => false,
+                    };
+                    if let Some(cs) = res.get("cursors").and_then(|v| v.as_object()) {
+                        for (t, v) in cs {
+                            if let Some(n) = v.as_i64() {
+                                guard.set_cursor(t, n)?;
+                            }
+                        }
                     }
-                }
-            }
+                    Ok(applied)
+                })
+                .map_err(|e| (ErrKind::Other, e))?;
+            changed = changed || applied;
         }
         if !res.get("more").and_then(|v| v.as_bool()).unwrap_or(false) {
             return Ok(changed);
@@ -468,6 +455,7 @@ pub async fn sync_now(db: &Arc<Mutex<Db>>, app: &AppHandle) -> SyncStatus {
                     error: "DB lock error".into(),
                     username: "".into(),
                     account_role: "".into(),
+                    auth_required: false,
                     shop: None,
                     license: LicenseStatus {
                         loaded: false,
@@ -507,14 +495,53 @@ pub async fn sync_now(db: &Arc<Mutex<Db>>, app: &AppHandle) -> SyncStatus {
                 let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                 let _ = guard.set_local("last_sync", &now);
                 let _ = guard.set_local("last_error", "");
+                let _ = guard.set_local("auth_required", "");
                 build_status(&guard, "ok", "", changed)
             }
-            Err((offline, msg)) => {
+            Err((kind, msg)) => {
                 let _ = guard.set_local("last_error", &msg);
-                build_status(&guard, if offline { "offline" } else { "error" }, &msg, false)
+                if kind == ErrKind::Unauthorized {
+                    let _ = guard.set_local("auth_required", "1");
+                }
+                let state = if kind == ErrKind::Offline { "offline" } else { "error" };
+                build_status(&guard, state, &msg, false)
             }
         }
     };
     emit_status(app, &final_status);
     final_status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn call_server_answering(status: &str) -> (ErrKind, String) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let body = r#"{"ok":false,"error":"no"}"#;
+        let reply = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.read(&mut [0u8; 4096]);
+            s.write_all(reply.as_bytes()).unwrap();
+        });
+        let err = tauri::async_runtime::block_on(api_call(&url, "t", "/sync/pull", None)).unwrap_err();
+        server.join().unwrap();
+        err
+    }
+
+    #[test]
+    fn only_401_asks_for_a_new_login() {
+        assert_eq!(call_server_answering("401 Unauthorized"), (ErrKind::Unauthorized, "no".into()));
+        assert_eq!(call_server_answering("403 Forbidden").0, ErrKind::Other);
+        assert_eq!(call_server_answering("500 Internal Server Error").0, ErrKind::Other);
+        let offline =
+            tauri::async_runtime::block_on(api_call("http://127.0.0.1:1", "t", "/x", None)).unwrap_err();
+        assert_eq!(offline.0, ErrKind::Offline);
+    }
 }

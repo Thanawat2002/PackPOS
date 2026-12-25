@@ -54,6 +54,21 @@ bunx wrangler d1 execute packpos --remote --file=db/migrations/003-devices.sql
 bunx wrangler d1 execute packpos --remote --file=db/migrations/004-shop-accounts.sql
 bunx wrangler d1 execute packpos --remote --file=db/migrations/005-sale-discount-note.sql
 bunx wrangler d1 execute packpos --remote --file=db/migrations/006-license.sql
+bunx wrangler d1 execute packpos --remote --file=db/migrations/007-product-barcode.sql
+bunx wrangler d1 execute packpos --remote --file=db/migrations/008-multi-store-users-and-products.sql
+bunx wrangler d1 execute packpos --remote --file=db/migrations/009-staff-accounts.sql
+bunx wrangler d1 execute packpos --remote --file=db/migrations/010-device-branch-switch.sql
+bunx wrangler d1 execute packpos --remote --file=db/migrations/011-shifts.sql
+bunx wrangler d1 execute packpos --remote --file=db/migrations/012-product-category-image-mixed-payment.sql
+bunx wrangler d1 execute packpos --remote --file=db/migrations/013-refund-shift-and-indexes.sql
+```
+
+**`013` ต้องรันก่อน deploy Worker รุ่น 2.0.9** ไม่งั้น push/pull ของทุกร้านจะล้ม
+
+รันเฉพาะไฟล์ที่ฐานข้อมูลนั้นยังไม่เคยรัน ตรวจคอลัมน์ที่มีอยู่ก่อนด้วย:
+
+```bash
+bunx wrangler d1 execute packpos --remote --command "SELECT name FROM pragma_table_info('products')"
 ```
 
 ## สร้างสาขา (ได้ token ของสาขา)
@@ -99,5 +114,7 @@ bun run dev
 | `sales` | ต่อสาขา | แก้ล่าสุดชนะ (ใช้ตอนยกเลิกบิล) |
 | `sale_items`, `movements` | ต่อสาขา | เพิ่มอย่างเดียว |
 
+- เครื่องของพนักงาน (`staff`) เพิ่มบิล กะ รับเข้า และเบิกออกได้ แถวที่แก้สินค้า ตั้งค่าร้าน ยกเลิกบิล หรือปรับยอดจะถูกข้าม แล้ว pull ส่งค่าของ server กลับไปทับ
+- ลบรายการสต๊อกจากหน้าเว็บ = เพิ่มรายการ `ADJUST` กลับยอด (`id` = `rev-<id เดิม>`) ทุกเครื่องจึงได้ยอดตรงกัน
 - สต๊อกของแต่ละสาขา = ผลรวม `movements` ของสาขานั้น จึงรวมจากหลายเครื่องได้โดยไม่ชนกัน
 - ถ้าหลายเครื่องในสาขาเดียวกันขายพร้อมกันตอนออฟไลน์ สต๊อกอาจติดลบหลัง sync (ไม่ห้ามขาย)

@@ -60,6 +60,7 @@ export function Sidebar({
   const offline = syncStatus?.state === 'offline' || syncStatus?.state === 'error';
   const role = syncStatus?.account_role || '';
   const isStaff = role === 'staff';
+  const navItems = isStaff ? NAV_ITEMS.filter((item) => item.id !== 'categories') : NAV_ITEMS;
   const mustSummarize = isStaff && Boolean(activeShift);
   const roleMeta =
     role === 'admin'
@@ -177,7 +178,7 @@ export function Sidebar({
         </div>
 
         <nav className="flex-1 space-y-1 p-2 lg:p-2.5">
-          {NAV_ITEMS.map(({ id, label, shortLabel, icon: Icon }) => {
+          {navItems.map(({ id, label, shortLabel, icon: Icon }) => {
             const active = page === id;
             return (
               <button
@@ -335,7 +336,7 @@ export function Sidebar({
       {/* Mobile Bottom Navigation Bar (< md) */}
       <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden">
         <div className="grid grid-cols-5 px-1 py-1">
-          {NAV_ITEMS.map(({ id, shortLabel, icon: Icon }) => {
+          {navItems.map(({ id, shortLabel, icon: Icon }) => {
             const active = page === id;
             return (
               <button

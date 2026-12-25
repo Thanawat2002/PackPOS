@@ -264,7 +264,7 @@ export function ShopsPage({ api, shops, reloadShops }: ShopsPageProps) {
   async function handleDeleteAccount(username: string) {
     if (
       !window.confirm(
-        `ลบบัญชี ${username}?\n\nเครื่องที่เชื่อมไว้แล้วยังใช้งานต่อได้ แต่จะใช้บัญชีนี้เชื่อมเครื่องใหม่ไม่ได้อีก`
+        `ลบบัญชี ${username}?\n\nเครื่องที่เชื่อมไว้แล้วยังขายและซิงค์ได้ แต่เหลือสิทธิ์เท่าพนักงาน และจะใช้บัญชีนี้เชื่อมเครื่องใหม่ไม่ได้อีก`
       )
     ) {
       return;

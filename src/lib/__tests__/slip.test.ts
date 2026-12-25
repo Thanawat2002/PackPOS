@@ -129,6 +129,7 @@ describe('buildReceipt', () => {
       name: 'Coke',
       size: '500 มล.',
       unit: 'ขวด',
+      can_reverse: true,
     };
     const slipHtml = buildSlip(mv, baseSettings);
     expect(slipHtml).toContain('ใบรับเข้า');
