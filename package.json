@@ -1,6 +1,6 @@
 {
   "name": "packpos",
-  "version": "2.0.9",
+  "version": "2.0.10",
   "description": "โปรแกรมสต๊อกและขายหน้าร้าน PackPOS (Tauri + Rust + React)",
   "private": true,
   "type": "module",
