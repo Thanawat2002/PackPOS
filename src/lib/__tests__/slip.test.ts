@@ -3,7 +3,7 @@ import { buildDailySummary, buildReceipt, buildShiftReport, buildSlip } from '@/
 import type { Movement, Sale, SettingsMap, Shift } from '@/types';
 
 const baseSettings: SettingsMap = {
-  shop_name: 'ร้านใบเพลินดี',
+  shop_name: 'ร้านตัวอย่าง',
   address: '123 ถ.สุขุมวิท',
   phone: '081-234-5678',
   tax_id: '',
@@ -57,7 +57,7 @@ const baseSale: Sale = {
 describe('buildReceipt', () => {
   test('renders CASH receipt with paid and change', () => {
     const html = buildReceipt({ ...baseSale, paid: 50, change: 10 }, baseSettings);
-    expect(html).toContain('ร้านใบเพลินดี');
+    expect(html).toContain('ร้านตัวอย่าง');
     expect(html).toContain('#BP1-R-000001');
     expect(html).toContain('รับเงินสด');
     expect(html).toContain('50.00');
