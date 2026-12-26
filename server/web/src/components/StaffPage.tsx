@@ -346,7 +346,7 @@ export function StaffPage({ api, ownerShops, activeShop, onNamesChanged }: Staff
                   onChange={(e) => setNewName(e.target.value)}
                   maxLength={40}
                   autoComplete="off"
-                  placeholder="เช่น ตาล"
+                  placeholder="เช่น แพท"
                   className="w-48"
                 />
               </label>
