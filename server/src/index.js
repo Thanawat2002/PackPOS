@@ -6,6 +6,8 @@
 // สิทธิ์: Authorization: Bearer <token ของร้าน>  → เห็น/เขียนได้เฉพาะข้อมูลร้านตัวเอง
 //         Bearer <session token จาก /api/admin/login> หรือ <ADMIN_TOKEN> → หน้าเจ้าของ (/api/admin/*)
 
+import { assignRounds, BILL_DAY_SQL, ROUND_JOIN_SQL, roundMapJson } from './rounds.js';
+
 // ต้องตรงกับ COLUMNS / SYNC_TABLES ฝั่งโปรแกรม (db.js)
 const TABLES = {
   products: {
@@ -1068,7 +1070,8 @@ async function adminDeleteLicense(env, code) {
 }
 
 // ---------- รายงานสำหรับเจ้าของ (อ่านอย่างเดียว) ----------
-// created_at ของบิลเป็นเวลาท้องถิ่นของเครื่องหน้าร้าน "YYYY-MM-DD HH:MM:SS" จึงตัดวันด้วย string ได้ตรงๆ
+// created_at ของบิลเป็นเวลาท้องถิ่นของเครื่องหน้าร้าน "YYYY-MM-DD HH:MM:SS" จึงเทียบเป็น string ได้ตรงๆ
+// from/to ของยอดขายและกะ = วันของรอบทำงาน ไม่ใช่วันตามปฏิทิน (ดู rounds.js)
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const addDays = (day, n) => {
   const d = new Date(`${day}T00:00:00Z`);
@@ -1079,28 +1082,42 @@ function range(url) {
   const from = url.searchParams.get('from');
   const to = url.searchParams.get('to');
   if (!DAY_RE.test(from || '') || !DAY_RE.test(to || '') || from > to) throw Object.assign(new Error('ช่วงวันที่ไม่ถูกต้อง'), { status: 400 });
-  return { from, to, end: addDays(to, 1) };
+  return { from, to };
 }
+
+// กะทั้งหมดที่บิลในช่วงนี้อาจสังกัด: บิลย้อนถึงต้นรอบได้ 24 ชม. และเผื่ออีก 7 วันเพื่อหาว่ารอบเริ่มที่กะไหน
+async function loadRounds(env, scopeIds, from, to) {
+  const sf = inClause('shop_id', scopeIds);
+  const { results } = await env.DB.prepare(`SELECT id, shop_id, device_no, staff, status, opened_at, closed_at
+      FROM shifts WHERE (opened_at >= ? AND opened_at < ? OR status = 'OPEN')${sf.sql}`)
+    .bind(addDays(from, -8), addDays(to, 2), ...sf.args).all();
+  return { rows: results, rounds: assignRounds(results) };
+}
+// กรองหยาบด้วย created_at ก่อนเพื่อให้ใช้ index ได้ แล้วจึงกรองด้วยวันของบิล
+const BILL_RANGE_SQL = `s.created_at >= ? AND s.created_at < ? AND ${BILL_DAY_SQL} BETWEEN ? AND ?`;
+const billRangeArgs = (from, to) => [from, addDays(to, 2), from, to];
+
 async function adminSummary(env, url, who) {
-  const { from, to, end } = range(url);
+  const { from, to } = range(url);
   const chartFrom = [from, addDays(to, -13)].sort()[0]; // กราฟแสดงอย่างน้อย 14 วัน
   const scopeIds = resolveScopeIds(who, url.searchParams.get('shop'));
   const sfShop = inClause('id', scopeIds);
-  const sfDaily = inClause('shop_id', scopeIds);
-  const sfTop = inClause('s.shop_id', scopeIds);
+  const sf = inClause('s.shop_id', scopeIds);
+  const map = roundMapJson((await loadRounds(env, scopeIds, chartFrom, to)).rounds);
   const [shops, daily, top] = await env.DB.batch([
     env.DB.prepare(`SELECT id, code, name, created_at, last_seen FROM shops WHERE 1 = 1${sfShop.sql} ORDER BY code`).bind(...sfShop.args),
-    env.DB.prepare(`SELECT shop_id, substr(created_at, 1, 10) AS day,
+    env.DB.prepare(`SELECT s.shop_id, ${BILL_DAY_SQL} AS day,
         SUM(status = 'PAID') AS bills,
         COALESCE(SUM(CASE WHEN status = 'PAID' THEN total END), 0) AS total,
         COALESCE(SUM(CASE WHEN status = 'PAID' AND payment = 'MIXED' THEN cash_amount WHEN status = 'PAID' AND payment = 'CASH' THEN total END), 0) AS cash,
         COALESCE(SUM(CASE WHEN status = 'PAID' AND payment = 'MIXED' THEN transfer_amount WHEN status = 'PAID' AND payment = 'TRANSFER' THEN total END), 0) AS transfer,
         SUM(status = 'VOID') AS voided
-      FROM sales WHERE created_at >= ? AND created_at < ?${sfDaily.sql} GROUP BY shop_id, day ORDER BY day`).bind(chartFrom, end, ...sfDaily.args),
+      FROM sales s ${ROUND_JOIN_SQL} WHERE ${BILL_RANGE_SQL}${sf.sql} GROUP BY s.shop_id, day ORDER BY day`)
+      .bind(map, ...billRangeArgs(chartFrom, to), ...sf.args),
     env.DB.prepare(`SELECT i.product_id, i.name, i.size, i.unit, SUM(i.qty) AS qty, SUM(i.subtotal) AS revenue
-      FROM sale_items i JOIN sales s ON s.id = i.sale_id
-      WHERE s.status = 'PAID' AND s.created_at >= ? AND s.created_at < ?${sfTop.sql}
-      GROUP BY i.product_id ORDER BY revenue DESC LIMIT 10`).bind(from, end, ...sfTop.args),
+      FROM sale_items i JOIN sales s ON s.id = i.sale_id ${ROUND_JOIN_SQL}
+      WHERE s.status = 'PAID' AND ${BILL_RANGE_SQL}${sf.sql}
+      GROUP BY i.product_id ORDER BY revenue DESC LIMIT 10`).bind(map, ...billRangeArgs(from, to), ...sf.args),
   ]);
   return json({ ok: true, from, to, chart_from: chartFrom, shops: shops.results, daily: daily.results, top: top.results });
 }
@@ -1201,14 +1218,15 @@ async function deviceDeleteMovement(env, id, shop) {
 }
 
 async function adminSales(env, url, who) {
-  const { from, end } = range(url);
+  const { from, to } = range(url);
   const scopeIds = resolveScopeIds(who, url.searchParams.get('shop'));
-  const sf = inClause('shop_id', scopeIds);
+  const sf = inClause('s.shop_id', scopeIds);
+  const map = roundMapJson((await loadRounds(env, scopeIds, from, to)).rounds);
   const status = url.searchParams.get('status') || '';
-  const st = ['PAID', 'VOID'].includes(status) ? { sql: ' AND status = ?', args: [status] } : { sql: '', args: [] };
-  const { results } = await env.DB.prepare(`SELECT id, shop_id, receipt_no, total, discount, note, paid, change, payment, cash_amount, transfer_amount, status, void_reason, voided_at, staff, created_at
-      FROM sales WHERE created_at >= ? AND created_at < ?${sf.sql}${st.sql} ORDER BY created_at DESC LIMIT 1000`)
-    .bind(from, end, ...sf.args, ...st.args).all();
+  const st = ['PAID', 'VOID'].includes(status) ? { sql: ' AND s.status = ?', args: [status] } : { sql: '', args: [] };
+  const { results } = await env.DB.prepare(`SELECT s.id, s.shop_id, s.receipt_no, s.total, s.discount, s.note, s.paid, s.change, s.payment, s.cash_amount, s.transfer_amount, s.status, s.void_reason, s.voided_at, s.staff, s.created_at
+      FROM sales s ${ROUND_JOIN_SQL} WHERE ${BILL_RANGE_SQL}${sf.sql}${st.sql} ORDER BY s.created_at DESC LIMIT 1000`)
+    .bind(map, ...billRangeArgs(from, to), ...sf.args, ...st.args).all();
   return json({ ok: true, sales: results, truncated: results.length === 1000 });
 }
 
@@ -1222,32 +1240,53 @@ async function adminSaleItems(env, id, who) {
 }
 
 async function adminShifts(env, url, who) {
-  const { from, end } = range(url);
+  const { from, to } = range(url);
   const scopeIds = resolveScopeIds(who, url.searchParams.get('shop'));
-  const sf = inClause('sh.shop_id', scopeIds);
   const status = (url.searchParams.get('status') || '').toUpperCase();
-  const st = ['OPEN', 'CLOSED'].includes(status) ? { sql: ' AND sh.status = ?', args: [status] } : { sql: '', args: [] };
-  const staffQ = (url.searchParams.get('staff') || '').trim();
-  const stf = staffQ ? { sql: ' AND LOWER(sh.staff) LIKE ?', args: [`%${staffQ.toLowerCase()}%`] } : { sql: '', args: [] };
+  const staffQ = (url.searchParams.get('staff') || '').trim().toLowerCase();
+  const { rows, rounds } = await loadRounds(env, scopeIds, from, to);
+
+  // กรองทั้งรอบพร้อมกัน ไม่ให้ได้มาแค่บางกะของรอบ
+  const groups = new Map();
+  for (const r of rows) {
+    const { round_id, round_day, round_started_at } = rounds.get(r.id);
+    if (!groups.has(round_id)) groups.set(round_id, { day: round_day, start: round_started_at, staff: r.staff, open: false, ids: [] });
+    const g = groups.get(round_id);
+    g.ids.push(r.id);
+    if (r.status === 'OPEN') g.open = true;
+  }
+  const picked = [...groups.values()]
+    .filter((g) => g.open || (g.day >= from && g.day <= to))
+    .filter((g) => !['OPEN', 'CLOSED'].includes(status) || g.open === (status === 'OPEN'))
+    .filter((g) => String(g.staff).toLowerCase().includes(staffQ))
+    .sort((a, b) => b.open - a.open || (a.start < b.start ? 1 : -1));
+  const ids = [];
+  let truncated = false;
+  for (const g of picked) {
+    if (ids.length + g.ids.length > 500) {
+      truncated = true;
+      break;
+    }
+    ids.push(...g.ids);
+  }
 
   const { results } = await env.DB.prepare(
     `SELECT sh.id, sh.shop_id, s.code AS shop_code, s.name AS shop_name,
             sh.device_no, sh.staff, sh.status, sh.opened_at, sh.closed_at,
             sh.opening_cash, sh.cash_sales, sh.transfer_sales, sh.total_sales,
             sh.discount_total, sh.bill_count, sh.void_count,
-            sh.expected_cash, sh.actual_cash, sh.cash_diff, sh.note, sh.updated_at,
+            sh.expected_cash, sh.actual_cash, sh.actual_transfer, sh.cash_diff, sh.note, sh.updated_at,
             (SELECT COUNT(*) FROM movements m WHERE m.shop_id = sh.shop_id AND m.type = 'IN' AND m.created_at >= sh.opened_at AND (sh.closed_at IS NULL OR m.created_at <= sh.closed_at)) AS stock_in_count,
             (SELECT COALESCE(SUM(m.qty), 0) FROM movements m WHERE m.shop_id = sh.shop_id AND m.type = 'IN' AND m.created_at >= sh.opened_at AND (sh.closed_at IS NULL OR m.created_at <= sh.closed_at)) AS stock_in_qty,
             (SELECT COUNT(*) FROM movements m WHERE m.shop_id = sh.shop_id AND m.type = 'OUT' AND m.created_at >= sh.opened_at AND (sh.closed_at IS NULL OR m.created_at <= sh.closed_at)) AS stock_out_count,
             (SELECT COALESCE(SUM(ABS(m.qty)), 0) FROM movements m WHERE m.shop_id = sh.shop_id AND m.type = 'OUT' AND m.created_at >= sh.opened_at AND (sh.closed_at IS NULL OR m.created_at <= sh.closed_at)) AS stock_out_qty
      FROM shifts sh
      LEFT JOIN shops s ON s.id = sh.shop_id
-     WHERE (sh.opened_at >= ? AND sh.opened_at < ? OR sh.status = 'OPEN')${sf.sql}${st.sql}${stf.sql}
-     ORDER BY CASE WHEN sh.status = 'OPEN' THEN 0 ELSE 1 END, sh.opened_at DESC
-     LIMIT 500`
-  ).bind(from, end, ...sf.args, ...st.args, ...stf.args).all();
+     WHERE sh.id IN (SELECT value FROM json_each(?))
+     ORDER BY CASE WHEN sh.status = 'OPEN' THEN 0 ELSE 1 END, sh.opened_at DESC`
+  ).bind(JSON.stringify(ids)).all();
 
-  const shifts = results || [];
+  const shifts = (results || []).map((sh) => ({ ...sh, ...rounds.get(sh.id) }));
   // สำหรับกะที่ยังเปิดอยู่ (OPEN) คำนวณยอดสดจากบิลที่ซิงค์ขึ้นมาแล้วให้เจ้าของเห็นแบบเรียลไทม์
   const openIds = shifts.filter((x) => x.status === 'OPEN').map((x) => x.id);
   if (openIds.length) {
@@ -1284,7 +1323,7 @@ async function adminShifts(env, url, who) {
       }
     }
   }
-  return json({ ok: true, shifts, truncated: shifts.length === 500 });
+  return json({ ok: true, shifts, truncated });
 }
 
 async function adminShiftSales(env, shiftId, who) {
