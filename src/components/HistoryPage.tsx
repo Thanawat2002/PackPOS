@@ -45,8 +45,10 @@ export function HistoryPage({
 }: HistoryPageProps) {
   const today = todayStr();
   const minDate = isStaff ? daysAgoStr(2) : undefined;
-  const [from, setFrom] = useState(today);
-  const [to, setTo] = useState(today);
+  // ว่างไว้จนรู้วันของรอบที่กำลังทำอยู่ ไม่งั้นหลังเที่ยงคืนจะเปิดมาเจอหน้าว่าง
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [ready, setReady] = useState(false);
   const [status, setStatus] = useState('');
   const [q, setQ] = useState('');
   const [sales, setSales] = useState<Sale[]>([]);
@@ -55,7 +57,19 @@ export function HistoryPage({
   const [voidReason, setVoidReason] = useState('');
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    api
+      .businessDay()
+      .catch(() => todayStr())
+      .then((day) => {
+        setFrom(day);
+        setTo(day);
+        setReady(true);
+      });
+  }, []);
+
   const load = useCallback(async () => {
+    if (!ready) return;
     try {
       const filter = { from, to, status: status || undefined, q: q || undefined };
       const [list, sum] = await Promise.all([api.listSales(filter), api.salesSummary(filter)]);
@@ -64,7 +78,7 @@ export function HistoryPage({
     } catch (err) {
       toast.error(String(err));
     }
-  }, [from, to, status, q]);
+  }, [ready, from, to, status, q]);
 
   useEffect(() => {
     load();
@@ -233,6 +247,10 @@ export function HistoryPage({
           สิทธิ์พนักงาน: ดูประวัติบิลย้อนหลังได้สูงสุด 3 วัน (ตั้งแต่ {minDate})
         </div>
       )}
+
+      <p className="text-xs text-slate-500">
+        นับยอดตามวันที่เริ่มรอบทำงาน บิลหลังเที่ยงคืนของรอบเดิมอยู่ในวันก่อนหน้า
+      </p>
 
       {summary && (
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">

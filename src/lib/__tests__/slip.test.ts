@@ -3,7 +3,7 @@ import { buildDailySummary, buildReceipt, buildShiftReport, buildSlip } from '@/
 import type { Movement, Sale, SettingsMap, Shift } from '@/types';
 
 const baseSettings: SettingsMap = {
-  shop_name: 'ร้านใบเพลินดี',
+  shop_name: 'ร้านตัวอย่าง',
   address: '123 ถ.สุขุมวิท',
   phone: '081-234-5678',
   tax_id: '',
@@ -57,7 +57,7 @@ const baseSale: Sale = {
 describe('buildReceipt', () => {
   test('renders CASH receipt with paid and change', () => {
     const html = buildReceipt({ ...baseSale, paid: 50, change: 10 }, baseSettings);
-    expect(html).toContain('ร้านใบเพลินดี');
+    expect(html).toContain('ร้านตัวอย่าง');
     expect(html).toContain('#BP1-R-000001');
     expect(html).toContain('รับเงินสด');
     expect(html).toContain('50.00');
@@ -142,11 +142,21 @@ describe('buildReceipt', () => {
         to: '2026-12-25',
         summary: { bills: 5, total: 200, discount: 10, cash: 120, transfer: 80, voided: 1 },
         items: [{ name: 'Coke', size: '500 มล.', unit: 'ขวด', qty: 10, subtotal: 200 }],
+        rounds: [
+          { staff: 'staffa', device_no: 3, started_at: '2026-12-25 22:55:53', ended_at: '2026-12-26 08:18:29', bills: 65, total: 4097 },
+          { staff: 'staffb', device_no: 3, started_at: '2026-12-26 08:19:14', ended_at: null, bills: 2, total: 160 },
+          { staff: '', device_no: 0, started_at: '', ended_at: null, bills: 1, total: 35 },
+        ],
         printed_at: '2026-12-25 20:00:00',
       },
       baseSettings
     );
     expect(dailyHtml).toContain('สรุปยอดขาย');
+    expect(dailyHtml).toContain('staffa');
+    expect(dailyHtml).toContain('25/12 22:55 - 26/12 08:18');
+    expect(dailyHtml).toContain('4,097.00');
+    expect(dailyHtml).toContain('26/12 08:19 - กำลังทำงาน');
+    expect(dailyHtml).toContain('บิลที่ไม่อยู่ในรอบ');
     expect(dailyHtml).toContain('120.00');
     expect(dailyHtml).toContain('80.00');
 
@@ -167,6 +177,7 @@ describe('buildReceipt', () => {
       void_count: 0,
       expected_cash: 620,
       actual_cash: 620,
+      actual_transfer: 70,
       cash_diff: 0,
       note: '',
       updated_at: '2026-12-25T11:00:00Z',
@@ -175,5 +186,8 @@ describe('buildReceipt', () => {
     expect(shiftHtml).toContain('ใบสรุปปิดกะ');
     expect(shiftHtml).toContain('ตรงยอด (0.00)');
     expect(shiftHtml).toContain('620.00');
+    expect(shiftHtml).toContain('เงินโอนตรวจได้จริง');
+    expect(shiftHtml).toContain('-10.00 (ขาด)');
+    expect(buildShiftReport({ ...shift, actual_transfer: null }, baseSettings)).not.toContain('เงินโอนตรวจได้จริง');
   });
 });

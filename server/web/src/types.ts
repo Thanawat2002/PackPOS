@@ -131,6 +131,7 @@ export interface Shift {
   void_count: number;
   expected_cash: number;
   actual_cash: number | null;
+  actual_transfer: number | null;
   cash_diff: number | null;
   note: string;
   updated_at: string;
@@ -138,6 +139,9 @@ export interface Shift {
   stock_in_qty?: number;
   stock_out_count?: number;
   stock_out_qty?: number;
+  round_id: string;
+  round_started_at: string;
+  round_day: string;
 }
 
 export interface ShiftMovement {

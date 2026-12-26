@@ -104,9 +104,20 @@ export interface SalesItemSummaryRow {
   subtotal: number;
 }
 
+/** ยอดของรอบทำงานในช่วงที่เลือก แถวที่ staff ว่าง = บิลที่ไม่ได้นับตามรอบ */
+export interface RoundSummary {
+  staff: string;
+  device_no: number;
+  started_at: string;
+  ended_at: string | null;
+  bills: number;
+  total: number;
+}
+
 export interface DailyReportData {
   summary: SalesSummary;
   items: SalesItemSummaryRow[];
+  rounds: RoundSummary[];
   printed_at: string;
 }
 
@@ -133,6 +144,7 @@ export interface Shift {
   void_count: number;
   expected_cash: number;
   actual_cash: number | null;
+  actual_transfer: number | null;
   cash_diff: number | null;
   note: string;
   updated_at: string;

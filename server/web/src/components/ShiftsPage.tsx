@@ -21,7 +21,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { addDays, bkkDay, int, money } from '@/lib/format';
+import { addDays, bkkDay, bkkNow, int, money, ROUND_DAY_HINT, thDay } from '@/lib/format';
+import { groupRounds, isLongShift, isSwapped, spansOverDay, type Round } from '@/lib/rounds';
 import { cn } from '@/lib/utils';
 import type { ApiFn, Sale, SaleItem, Shift, ShiftMovement, Shop } from '@/types';
 
@@ -43,6 +44,88 @@ function fmtDt(s?: string | null): string {
   const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?))?/);
   if (!m) return s;
   return m[4] ? `${m[3]}-${m[2]}-${m[1]} ${m[4]}` : `${m[3]}-${m[2]}-${m[1]}`;
+}
+
+function CountedLine({ label, counted, diff, missing, of }: {
+  label: string;
+  counted: number;
+  diff: number | null;
+  missing: number;
+  of: number;
+}) {
+  return (
+    <div className="flex items-center justify-end gap-1.5">
+      <span className="text-muted-foreground">{label}</span>
+      {missing < of && (diff != null || missing > 0) && <span className="font-medium">{money(counted)}</span>}
+      {diff == null && !missing ? (
+        <span className="text-muted-foreground">-</span>
+      ) : diff == null ? (
+        <span className="text-amber-700">
+          {of === 1 ? 'ไม่ได้กรอก' : `กรอกไม่ครบ ${int(missing)} กะ`}
+        </span>
+      ) : (
+        <Badge variant={diff < 0 ? 'void' : diff === 0 ? 'ok' : 'warn'}>
+          {diff === 0 ? 'ตรงยอด' : `${diff > 0 ? '+' : ''}${money(diff)}`}
+        </Badge>
+      )}
+    </div>
+  );
+}
+
+function CountedLines({ round: r }: { round: Round }) {
+  if (r.shifts.every((s) => s.status === 'OPEN')) {
+    return <div className="text-xs text-muted-foreground">ยังไม่สรุปยอด</div>;
+  }
+  const of = r.shifts.length;
+  return (
+    <div className="space-y-0.5 text-xs">
+      <CountedLine label="สด" counted={r.countedCash} diff={r.cashDiff} missing={r.missingCash} of={of} />
+      <CountedLine label="โอน" counted={r.countedTransfer} diff={r.transferDiff} missing={r.missingTransfer} of={of} />
+      {isSwapped(r.cashDiff, r.transferDiff) && (
+        <div className="text-[11px] text-sky-700">ยอดรวมตรง อาจเลือกวิธีจ่ายสลับกัน</div>
+      )}
+    </div>
+  );
+}
+
+function RoundDay({ round: r }: { round: Round }) {
+  if (!spansOverDay(r, bkkNow())) return <div className="font-semibold">ยอดของวันที่ {thDay(r.day)}</div>;
+  return (
+    <>
+      <div className="font-semibold">เริ่มวันที่ {thDay(r.day)}</div>
+      <div className="max-w-[180px] whitespace-normal text-[11px] text-amber-700">
+        เปิดเกิน 24 ชม. บิลหลังจากนั้นนับเป็นยอดของวันที่ขาย
+      </div>
+    </>
+  );
+}
+
+function CountedCell({ round }: { round: Round }) {
+  return (
+    <TableCell className="text-right whitespace-nowrap">
+      <CountedLines round={round} />
+    </TableCell>
+  );
+}
+
+function SalesCell({ total, cash, transfer, bills, voids }: {
+  total: number;
+  cash: number;
+  transfer: number;
+  bills: number;
+  voids: number;
+}) {
+  return (
+    <TableCell className="text-right whitespace-nowrap">
+      <div className="font-bold">{money(total)}</div>
+      <div className="text-[11px] text-muted-foreground">
+        สด {money(cash)} · โอน {money(transfer)}
+      </div>
+      <div className="text-[11px] text-muted-foreground">
+        {int(bills)} บิล{voids > 0 ? ` · ยกเลิก ${int(voids)}` : ''}
+      </div>
+    </TableCell>
+  );
 }
 
 export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPageProps) {
@@ -144,6 +227,8 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
     }
   }
 
+  const rounds = useMemo(() => groupRounds(shifts), [shifts]);
+
   const stats = useMemo(() => {
     let openCount = 0;
     let closedCount = 0;
@@ -189,6 +274,7 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
           <p className="text-xs text-muted-foreground">
             ติดตามเวลาล็อกอินเข้า-ออกงานของพนักงาน พร้อมสรุปยอดขายและรายการรับ-เบิกสต๊อกในแต่ละรอบการทำงาน
           </p>
+          <p className="text-xs text-muted-foreground">{ROUND_DAY_HINT}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -246,9 +332,9 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
         <Card>
           <CardContent className="p-4">
             <div className="text-xs text-muted-foreground">จำนวนรอบการทำงาน</div>
-            <div className="mt-1 text-2xl font-bold">{int(shifts.length)} รอบ</div>
+            <div className="mt-1 text-2xl font-bold">{int(rounds.length)} รอบ</div>
             <div className="mt-1 text-xs text-muted-foreground">
-              กำลังทำงาน {int(stats.openCount)} · ออกงานแล้ว {int(stats.closedCount)}
+              {int(shifts.length)} กะ · กำลังทำงาน {int(stats.openCount)} · ออกงานแล้ว {int(stats.closedCount)}
             </div>
           </CardContent>
         </Card>
@@ -306,79 +392,90 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {shifts.map((sh) => {
-                    const diff = sh.cash_diff ?? 0;
-                    return (
-                      <TableRow key={sh.id}>
-                        <TableCell>
-                          <div className="font-bold">{sh.staff || '-'}</div>
-                          <div className="text-xs text-muted-foreground">
-                            {shopName(sh)} · เครื่อง #{sh.device_no}
-                          </div>
-                          {sh.note && (
-                            <div className="mt-0.5 max-w-[220px] truncate text-[11px] text-slate-500">
-                              หมายเหตุ: {sh.note}
+                  {rounds.map((r) => (
+                    <Fragment key={r.id}>
+                      {r.shifts.length > 1 && (
+                        <TableRow className="bg-emerald-50/60">
+                          <TableCell>
+                            <div className="font-bold">{r.staff || '-'}</div>
+                            <div className="text-xs text-muted-foreground">
+                              รวมทั้งรอบ {int(r.shifts.length)} กะ
                             </div>
-                          )}
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap text-xs">
-                          <div>เข้า: {fmtDt(sh.opened_at)}</div>
-                          <div className="text-muted-foreground">
-                            ออก: {sh.closed_at ? fmtDt(sh.closed_at) : 'กำลังทำงาน'}
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-right whitespace-nowrap">
-                          <div className="font-bold">{money(sh.total_sales)}</div>
-                          <div className="text-[11px] text-muted-foreground">
-                            สด {money(sh.cash_sales)} · โอน {money(sh.transfer_sales)}
-                          </div>
-                          <div className="text-[11px] text-muted-foreground">
-                            {int(sh.bill_count)} บิล
-                            {sh.void_count > 0 ? ` · ยกเลิก ${sh.void_count}` : ''}
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-right whitespace-nowrap text-xs">
-                          <div className="text-emerald-700">
-                            รับเข้า {int(sh.stock_in_count || 0)} (+{int(sh.stock_in_qty || 0)})
-                          </div>
-                          <div className="text-amber-700">
-                            เบิกออก {int(sh.stock_out_count || 0)} (-{int(sh.stock_out_qty || 0)})
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-right whitespace-nowrap">
-                          {sh.actual_cash != null ? (
-                            <div className="space-y-0.5">
-                              <div className="font-medium">{money(sh.actual_cash)}</div>
-                              {sh.cash_diff != null && (
-                                <Badge variant={diff < 0 ? 'void' : diff === 0 ? 'ok' : 'warn'}>
-                                  {diff === 0
-                                    ? 'ตรงยอด'
-                                    : `${diff > 0 ? '+' : ''}${money(diff)}`}
-                                </Badge>
-                              )}
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap text-xs">
+                            <RoundDay round={r} />
+                            <div className="text-muted-foreground">
+                              เข้า: {fmtDt(r.started_at)}
                             </div>
-                          ) : (
-                            <span className="text-xs text-muted-foreground">-</span>
-                          )}
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap">
-                          <Badge variant={sh.status === 'OPEN' ? 'ok' : 'off'}>
-                            {sh.status === 'OPEN' ? 'กำลังทำงาน' : 'ออกงานแล้ว'}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => openShiftDetail(sh)}
-                          >
-                            <ReceiptText className="h-3.5 w-3.5" />
-                            รายละเอียด
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
+                            <div className="text-muted-foreground">
+                              ออก: {r.ended_at ? fmtDt(r.ended_at) : 'กำลังทำงาน'}
+                            </div>
+                          </TableCell>
+                          <SalesCell total={r.total} cash={r.cash} transfer={r.transfer} bills={r.bills} voids={r.voids} />
+                          <TableCell />
+                          <CountedCell round={r} />
+                          <TableCell />
+                          <TableCell />
+                        </TableRow>
+                      )}
+                      {r.shifts.map((sh) => (
+                        <TableRow key={sh.id}>
+                          <TableCell className={cn(r.shifts.length > 1 && 'pl-8')}>
+                            <div className="font-bold">{sh.staff || '-'}</div>
+                            <div className="text-xs text-muted-foreground">
+                              {shopName(sh)} · เครื่อง #{sh.device_no}
+                            </div>
+                            {sh.note && (
+                              <div className="mt-0.5 max-w-[220px] truncate text-[11px] text-slate-500" title={sh.note}>
+                                หมายเหตุ: {sh.note}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap text-xs">
+                            {r.shifts.length === 1 && (
+                              <RoundDay round={r} />
+                            )}
+                            <div>เข้า: {fmtDt(sh.opened_at)}</div>
+                            <div className="text-muted-foreground">
+                              ออก: {sh.closed_at ? fmtDt(sh.closed_at) : 'กำลังทำงาน'}
+                            </div>
+                          </TableCell>
+                          <SalesCell
+                            total={sh.total_sales}
+                            cash={sh.cash_sales}
+                            transfer={sh.transfer_sales}
+                            bills={sh.bill_count}
+                            voids={sh.void_count}
+                          />
+                          <TableCell className="text-right whitespace-nowrap text-xs">
+                            <div className="text-emerald-700">
+                              รับเข้า {int(sh.stock_in_count || 0)} (+{int(sh.stock_in_qty || 0)})
+                            </div>
+                            <div className="text-amber-700">
+                              เบิกออก {int(sh.stock_out_count || 0)} (-{int(sh.stock_out_qty || 0)})
+                            </div>
+                          </TableCell>
+                          <CountedCell round={groupRounds([sh])[0]} />
+                          <TableCell>
+                            <Badge variant={sh.status === 'OPEN' ? 'ok' : 'off'}>
+                              {sh.status === 'OPEN' ? 'กำลังทำงาน' : 'ออกงานแล้ว'}
+                            </Badge>
+                            {sh.status === 'OPEN' && isLongShift(sh.opened_at, bkkNow()) && (
+                              <div className="mt-1 max-w-[110px] whitespace-normal text-[11px] font-medium text-amber-700">
+                                เปิดนานเกิน 16 ชม. อาจลืมสรุปยอด
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <Button variant="outline" size="sm" onClick={() => openShiftDetail(sh)}>
+                              <ReceiptText className="h-3.5 w-3.5" />
+                              รายละเอียด
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </Fragment>
+                  ))}
                 </TableBody>
               </Table>
             </div>
@@ -440,28 +537,7 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
                 </div>
                 <div className="rounded-xl border border-border bg-card p-3.5">
                   <div className="text-xs font-medium text-muted-foreground">เงินนับจริง / ส่วนต่าง</div>
-                  <div className="mt-1 whitespace-nowrap text-lg font-extrabold tabular-nums">
-                    {selectedShift.actual_cash != null
-                      ? `${money(selectedShift.actual_cash)} ฿`
-                      : 'ไม่ได้ระบุ'}
-                  </div>
-                  {selectedShift.cash_diff != null ? (
-                    <div
-                      className={cn(
-                        'mt-1 text-[11px] font-semibold',
-                        selectedShift.cash_diff < 0
-                          ? 'text-red-700'
-                          : selectedShift.cash_diff > 0
-                            ? 'text-sky-700'
-                            : 'text-emerald-700'
-                      )}
-                    >
-                      ส่วนต่าง: {selectedShift.cash_diff > 0 ? '+' : ''}
-                      {money(selectedShift.cash_diff)} ฿
-                    </div>
-                  ) : (
-                    <div className="mt-1 text-[11px] text-muted-foreground">ไม่มียอดนับเงินสด</div>
-                  )}
+                  <CountedLines round={groupRounds([selectedShift])[0]} />
                 </div>
               </div>
 

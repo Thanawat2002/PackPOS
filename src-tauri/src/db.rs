@@ -10,7 +10,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 10;
+use crate::rounds::{
+    assign_rounds, bill_day_sql, round_map_json, RoundInfo, RoundShift, BILL_IN_ROUND_SQL,
+    ROUND_JOIN_SQL,
+};
+
+const SCHEMA_VERSION: i64 = 11;
 
 /// id ของรายการกลับยอด = REVERSAL_PREFIX + id เดิม (ต้องตรงกับ server/src/index.js)
 const REVERSAL_PREFIX: &str = "rev-";
@@ -109,6 +114,7 @@ const SCHEMA_V4: &str = r#"
     void_count INTEGER NOT NULL DEFAULT 0,
     expected_cash REAL NOT NULL DEFAULT 0,
     actual_cash REAL,
+    actual_transfer REAL,
     cash_diff REAL,
     note TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
@@ -364,6 +370,16 @@ pub struct SalesItemSummaryRow {
     pub subtotal: f64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct RoundSummary {
+    pub staff: String,
+    pub device_no: i64,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub bills: i64,
+    pub total: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Shift {
     pub id: String,
@@ -383,6 +399,9 @@ pub struct Shift {
     pub expected_cash: f64,
     pub actual_cash: Option<f64>,
     pub cash_diff: Option<f64>,
+    /// เงินโอนที่ตรวจได้ตอนปิดกะ (None = ไม่ได้กรอก)
+    #[serde(default)]
+    pub actual_transfer: Option<f64>,
     pub note: String,
     pub updated_at: String,
     #[serde(default)]
@@ -406,6 +425,8 @@ pub struct OpenShiftInput {
 pub struct CloseShiftInput {
     pub shift_id: String,
     pub actual_cash: Option<f64>,
+    #[serde(default)]
+    pub actual_transfer: Option<f64>,
     pub note: Option<String>,
 }
 
@@ -647,6 +668,21 @@ impl Db {
                             "ALTER TABLE sales ADD COLUMN void_shift_id TEXT NOT NULL DEFAULT ''",
                             [],
                         )
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            if version < 11 {
+                let exists: bool = self
+                    .conn
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('shifts') WHERE name = 'actual_transfer')",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if !exists {
+                    self.conn
+                        .execute("ALTER TABLE shifts ADD COLUMN actual_transfer REAL", [])
                         .map_err(|e| e.to_string())?;
                 }
             }
@@ -1455,20 +1491,56 @@ impl Db {
         Ok(Some(sale))
     }
 
-    fn sales_where(&self, f: &SalesFilter) -> (String, Vec<String>) {
-        let mut conds = vec!["shop_id = ?1".to_string()];
-        let mut binds = vec![self.shop_id()];
-        if let Some(from) = f.from.as_deref().filter(|s| !s.is_empty()) {
+    /// ต้องอ่านทุกกะ: ร้านที่ใช้บัญชีเดียวทำต่อกันไม่ขาด จุดเริ่มรอบจะเลื่อนถ้าเริ่มอ่านจากกลางทาง ทำให้บิลซ้ำหรือหาย
+    fn load_rounds(
+        &self,
+    ) -> Result<(Vec<RoundShift>, HashMap<String, RoundInfo>), String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id,shop_id,device_no,staff,opened_at,closed_at FROM shifts
+                 WHERE shop_id = ?1 ORDER BY opened_at, id",
+            )
+            .map_err(|e| e.to_string())?;
+        let shifts = stmt
+            .query_map(params![self.shop_id()], |r| {
+                Ok(RoundShift {
+                    id: r.get(0)?,
+                    shop_id: r.get(1)?,
+                    device_no: r.get(2)?,
+                    staff: r.get(3)?,
+                    opened_at: r.get(4)?,
+                    closed_at: r.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| e.to_string())?;
+        let rounds = assign_rounds(&shifts);
+        Ok((shifts, rounds))
+    }
+
+    /// JOIN + WHERE ของ `sales s` ตามวันของรอบทำงาน (ไม่ใช่วันตามปฏิทิน)
+    fn sales_where(&self, f: &SalesFilter) -> Result<(String, Vec<String>), String> {
+        let from = f.from.as_deref().filter(|s| !s.is_empty());
+        let to = f.to.as_deref().filter(|s| !s.is_empty());
+        let day = bill_day_sql();
+        let mut conds = vec!["s.shop_id = ?1".to_string()];
+        let mut binds = vec![self.shop_id(), round_map_json(&self.load_rounds()?.1, from, to)];
+        // กรองหยาบด้วย created_at ก่อนเพื่อให้ใช้ index ได้
+        if let Some(from) = from {
             binds.push(from.to_string());
-            conds.push(format!("date(created_at) >= date(?{})", binds.len()));
+            let n = binds.len();
+            conds.push(format!("s.created_at >= date(?{n}) AND {day} >= date(?{n})"));
         }
-        if let Some(to) = f.to.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(to) = to {
             binds.push(to.to_string());
-            conds.push(format!("date(created_at) <= date(?{})", binds.len()));
+            let n = binds.len();
+            conds.push(format!("s.created_at < date(?{n},'+2 days') AND {day} <= date(?{n})"));
         }
         if let Some(st) = f.status.as_deref().filter(|s| *s == "PAID" || *s == "VOID") {
             binds.push(st.to_string());
-            conds.push(format!("status = ?{}", binds.len()));
+            conds.push(format!("s.status = ?{}", binds.len()));
         }
         if let Some(q) = f.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let like = format!("%{q}%");
@@ -1479,14 +1551,14 @@ impl Db {
             binds.push(like);
             let i3 = binds.len();
             conds.push(format!(
-                "(receipt_no LIKE ?{i1} OR staff LIKE ?{i2} OR note LIKE ?{i3})"
+                "(s.receipt_no LIKE ?{i1} OR s.staff LIKE ?{i2} OR s.note LIKE ?{i3})"
             ));
         }
-        (format!("WHERE {}", conds.join(" AND ")), binds)
+        Ok((format!("{ROUND_JOIN_SQL} WHERE {}", conds.join(" AND ")), binds))
     }
 
     pub fn list_sales(&self, f: &SalesFilter) -> Result<Vec<Sale>, String> {
-        let (w_sql, binds) = self.sales_where(f);
+        let (w_sql, binds) = self.sales_where(f)?;
         let sql = format!(
             "SELECT s.id,s.shop_id,s.receipt_no,s.total,s.discount,s.note,s.paid,s.change,s.payment,s.cash_amount,s.transfer_amount,s.status,s.void_reason,s.voided_at,s.staff,s.created_at,s.updated_at,
              (SELECT group_concat(TRIM(name || ' ' || size) || ' x' || qty, ', ') FROM sale_items WHERE sale_id = s.id) AS items_text
@@ -1524,7 +1596,7 @@ impl Db {
     }
 
     pub fn sales_summary(&self, f: &SalesFilter) -> Result<SalesSummary, String> {
-        let (w_sql, binds) = self.sales_where(f);
+        let (w_sql, binds) = self.sales_where(f)?;
         let sql = format!(
             "SELECT
               COALESCE(SUM(status='PAID'), 0),
@@ -1533,7 +1605,7 @@ impl Db {
               COALESCE(SUM(CASE WHEN status='PAID' AND payment='MIXED' THEN cash_amount WHEN status='PAID' AND payment='CASH' THEN total END), 0),
               COALESCE(SUM(CASE WHEN status='PAID' AND payment='MIXED' THEN transfer_amount WHEN status='PAID' AND payment='TRANSFER' THEN total END), 0),
               COALESCE(SUM(status='VOID'), 0)
-             FROM sales {w_sql}"
+             FROM sales s {w_sql}"
         );
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             binds.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
@@ -1551,28 +1623,78 @@ impl Db {
             .map_err(|e| e.to_string())
     }
 
+    /// ยอดแต่ละรอบในช่วงที่เลือก (เฉพาะบิลที่ชำระแล้ว) บิลที่ไม่ได้นับตามรอบรวมเป็นแถวที่ `staff` ว่าง
+    pub fn round_summary(&self, f: &SalesFilter) -> Result<Vec<RoundSummary>, String> {
+        let (shifts, rounds) = self.load_rounds()?;
+        let (w_sql, binds) = self.sales_where(f)?;
+        let sql = format!(
+            "SELECT CASE WHEN {BILL_IN_ROUND_SQL} THEN rm.r END AS rid, COUNT(*), SUM(s.total)
+             FROM sales s {w_sql} AND s.status = 'PAID' GROUP BY rid"
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(binds.iter()), |r| {
+                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| e.to_string())?;
+        let mut out: Vec<RoundSummary> = rows
+            .into_iter()
+            .map(|(rid, bills, total)| {
+                // shifts เรียงตามเวลาเปิด ตัวท้ายสุดของรอบจึงบอกเวลาจบรอบ
+                let last = rid.and_then(|rid| {
+                    shifts.iter().rev().find(|s| rounds.get(&s.id).is_some_and(|r| r.round_id == rid))
+                });
+                RoundSummary {
+                    staff: last.map(|s| s.staff.clone()).unwrap_or_default(),
+                    device_no: last.map_or(0, |s| s.device_no),
+                    started_at: last.map(|s| rounds[&s.id].started_at.clone()).unwrap_or_default(),
+                    ended_at: last.and_then(|s| s.closed_at.clone()),
+                    bills,
+                    total: r2(total),
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            (a.started_at.is_empty(), &a.started_at).cmp(&(b.started_at.is_empty(), &b.started_at))
+        });
+        Ok(out)
+    }
+
+    /// วันที่ที่หน้าประวัติบิลควรเปิดมาเจอ: วันของรอบที่กำลังทำอยู่หรือเพิ่งสรุปยอดไป ไม่มีรอบใช้วันนี้
+    pub fn business_day(&self) -> Result<String, String> {
+        self.business_day_at(&now_local())
+    }
+
+    fn business_day_at(&self, now: &str) -> Result<String, String> {
+        let today = now.get(..10).unwrap_or(now);
+        let device_no = self.get_local("device_no", "1").parse::<i64>().unwrap_or(1);
+        let (shifts, rounds) = self.load_rounds()?;
+        let current = shifts.iter().rev().find(|s| s.device_no == device_no).filter(|s| s.in_progress(now));
+        Ok(match current.and_then(|s| rounds.get(&s.id)) {
+            Some(r) if r.covers(now) => r.day().to_string(),
+            _ => today.to_string(),
+        })
+    }
+
     pub fn sales_item_summary(
         &self,
         from: Option<&str>,
         to: Option<&str>,
     ) -> Result<Vec<SalesItemSummaryRow>, String> {
-        let mut conds = vec!["s.shop_id = ?1".to_string(), "s.status = 'PAID'".to_string()];
-        let mut binds = vec![self.shop_id()];
-        if let Some(f) = from.filter(|s| !s.is_empty()) {
-            binds.push(f.to_string());
-            conds.push(format!("date(s.created_at) >= date(?{})", binds.len()));
-        }
-        if let Some(t) = to.filter(|s| !s.is_empty()) {
-            binds.push(t.to_string());
-            conds.push(format!("date(s.created_at) <= date(?{})", binds.len()));
-        }
+        let (w_sql, binds) = self.sales_where(&SalesFilter {
+            from: from.map(String::from),
+            to: to.map(String::from),
+            status: Some("PAID".into()),
+            q: None,
+        })?;
         let sql = format!(
             "SELECT i.name, i.size, i.unit, SUM(i.qty) AS qty, SUM(i.subtotal) AS subtotal
              FROM sale_items i JOIN sales s ON s.id = i.sale_id
-             WHERE {}
+             {w_sql}
              GROUP BY i.product_id, i.name, i.size, i.unit
-             ORDER BY subtotal DESC, qty DESC",
-            conds.join(" AND ")
+             ORDER BY subtotal DESC, qty DESC"
         );
         let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
         let params_refs: Vec<&dyn rusqlite::ToSql> =
@@ -1941,6 +2063,7 @@ impl Db {
             cash_diff: r.get(16)?,
             note: r.get(17)?,
             updated_at: r.get(18)?,
+            actual_transfer: r.get(19)?,
             stock_in_count: 0,
             stock_in_qty: 0,
             stock_out_count: 0,
@@ -1974,7 +2097,7 @@ impl Db {
         let row = self
             .conn
             .query_row(
-                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at
+                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at,actual_transfer
                  FROM shifts WHERE shop_id = ?1 AND device_no = ?2 AND status = 'OPEN' ORDER BY opened_at DESC LIMIT 1",
                 params![sid, device_no],
                 Self::row_to_shift,
@@ -1999,6 +2122,7 @@ impl Db {
                 self.close_shift(CloseShiftInput {
                     shift_id: sh.id,
                     actual_cash: None,
+                    actual_transfer: None,
                     note: Some(format!("ปิดอัตโนมัติ เพราะ {user} เข้าใช้งานต่อ")),
                 })?;
             }
@@ -2061,7 +2185,7 @@ impl Db {
         let sh = self
             .conn
             .query_row(
-                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at
+                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at,actual_transfer
                  FROM shifts WHERE id = ?1",
                 [shift_id],
                 Self::row_to_shift,
@@ -2085,7 +2209,7 @@ impl Db {
         let updated = self
             .conn
             .query_row(
-                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at
+                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at,actual_transfer
                  FROM shifts WHERE id = ?1",
                 [&sh.id],
                 Self::row_to_shift,
@@ -2094,25 +2218,29 @@ impl Db {
         self.hydrate_open_shift(updated)
     }
 
+    /// ปิดกะจากปุ่ม "สรุปยอด": พนักงานต้องกรอกเงินให้ครบ (การปิดอัตโนมัติใช้ `close_shift` ตรงๆ)
+    pub fn close_shift_by_user(&self, input: CloseShiftInput) -> Result<Shift, String> {
+        if self.is_staff() && (input.actual_cash.is_none() || input.actual_transfer.is_none()) {
+            return Err("กรุณากรอกเงินสดและเงินโอนที่ตรวจได้ (ไม่มีให้ใส่ 0)".to_string());
+        }
+        self.close_shift(input)
+    }
+
     pub fn close_shift(&self, input: CloseShiftInput) -> Result<Shift, String> {
         self.tx(|| self.close_shift_in_tx(input))
     }
 
     fn close_shift_in_tx(&self, input: CloseShiftInput) -> Result<Shift, String> {
-        let actual_cash = match input.actual_cash {
-            Some(v) => {
-                let c = r2(v);
-                if !c.is_finite() || c < 0.0 {
-                    return Err("ยอดเงินสดที่นับได้ต้องไม่ติดลบ".to_string());
-                }
-                Some(c)
-            }
-            None => None,
+        let counted = |v: Option<f64>, label: &str| match v.map(r2) {
+            Some(c) if !c.is_finite() || c < 0.0 => Err(format!("{label}ต้องไม่ติดลบ")),
+            c => Ok(c),
         };
+        let actual_cash = counted(input.actual_cash, "ยอดเงินสดที่นับได้")?;
+        let actual_transfer = counted(input.actual_transfer, "ยอดเงินโอนที่ตรวจได้")?;
         let sh = self
             .conn
             .query_row(
-                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at
+                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at,actual_transfer
                  FROM shifts WHERE id = ?1",
                 [&input.shift_id],
                 Self::row_to_shift,
@@ -2138,10 +2266,10 @@ impl Db {
         };
         self.conn
             .execute(
-                "UPDATE shifts SET status='CLOSED', closed_at=?1, cash_sales=?2, transfer_sales=?3, total_sales=?4, discount_total=?5, bill_count=?6, void_count=?7, expected_cash=?8, actual_cash=?9, cash_diff=?10, note=?11, updated_at=?12 WHERE id=?13",
+                "UPDATE shifts SET status='CLOSED', closed_at=?1, cash_sales=?2, transfer_sales=?3, total_sales=?4, discount_total=?5, bill_count=?6, void_count=?7, expected_cash=?8, actual_cash=?9, cash_diff=?10, note=?11, updated_at=?12, actual_transfer=?13 WHERE id=?14",
                 params![
                     closed_at, cash, transfer, total, disc, bills, voids, expected_cash,
-                    actual_cash, cash_diff, final_note, updated_at, sh.id
+                    actual_cash, cash_diff, final_note, updated_at, actual_transfer, sh.id
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -2149,7 +2277,7 @@ impl Db {
         let closed = self
             .conn
             .query_row(
-                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at
+                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at,actual_transfer
                  FROM shifts WHERE id = ?1",
                 [&sh.id],
                 Self::row_to_shift,
@@ -2164,7 +2292,7 @@ impl Db {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at
+                "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at,actual_transfer
                  FROM shifts WHERE shop_id = ?1 ORDER BY opened_at DESC LIMIT ?2",
             )
             .map_err(|e| e.to_string())?;
@@ -2541,7 +2669,7 @@ impl Db {
                 "shifts" => self
                     .conn
                     .query_row(
-                        "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at FROM shifts WHERE id=?1",
+                        "SELECT id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at,actual_transfer FROM shifts WHERE id=?1",
                         [&row_id],
                         |r| {
                             let sid = r.get::<_, String>(1)?;
@@ -2568,6 +2696,7 @@ impl Db {
                                 "cash_diff": r.get::<_, Option<f64>>(16)?,
                                 "note": r.get::<_, String>(17)?,
                                 "updated_at": r.get::<_, String>(18)?,
+                                "actual_transfer": r.get::<_, Option<f64>>(19)?,
                             }))
                         },
                     )
@@ -2756,9 +2885,9 @@ impl Db {
                 any = true;
                 changed |= self.conn
                     .execute(
-                        "INSERT INTO shifts (id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at)
-                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
-                         ON CONFLICT(id) DO UPDATE SET shop_id=excluded.shop_id,device_no=excluded.device_no,staff=excluded.staff,status=excluded.status,opened_at=excluded.opened_at,closed_at=excluded.closed_at,opening_cash=excluded.opening_cash,cash_sales=excluded.cash_sales,transfer_sales=excluded.transfer_sales,total_sales=excluded.total_sales,discount_total=excluded.discount_total,bill_count=excluded.bill_count,void_count=excluded.void_count,expected_cash=excluded.expected_cash,actual_cash=excluded.actual_cash,cash_diff=excluded.cash_diff,note=excluded.note,updated_at=excluded.updated_at
+                        "INSERT INTO shifts (id,shop_id,device_no,staff,status,opened_at,closed_at,opening_cash,cash_sales,transfer_sales,total_sales,discount_total,bill_count,void_count,expected_cash,actual_cash,cash_diff,note,updated_at,actual_transfer)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)
+                         ON CONFLICT(id) DO UPDATE SET shop_id=excluded.shop_id,device_no=excluded.device_no,staff=excluded.staff,status=excluded.status,opened_at=excluded.opened_at,closed_at=excluded.closed_at,opening_cash=excluded.opening_cash,cash_sales=excluded.cash_sales,transfer_sales=excluded.transfer_sales,total_sales=excluded.total_sales,discount_total=excluded.discount_total,bill_count=excluded.bill_count,void_count=excluded.void_count,expected_cash=excluded.expected_cash,actual_cash=excluded.actual_cash,cash_diff=excluded.cash_diff,note=excluded.note,updated_at=excluded.updated_at,actual_transfer=excluded.actual_transfer
                          WHERE excluded.updated_at > shifts.updated_at",
                         params![
                             r["id"].as_str().unwrap_or(""),
@@ -2780,6 +2909,7 @@ impl Db {
                             r["cash_diff"].as_f64(),
                             r["note"].as_str().unwrap_or(""),
                             r["updated_at"].as_str().unwrap_or(""),
+                            r["actual_transfer"].as_f64(),
                         ],
                     )
                     .map_err(|e| e.to_string())? > 0;
@@ -3139,6 +3269,7 @@ mod tests {
             .close_shift(CloseShiftInput {
                 shift_id: sh.id,
                 actual_cash: Some(520.0),
+                actual_transfer: None,
                 note: None,
             })
             .unwrap();
@@ -3557,7 +3688,7 @@ mod tests {
         let first = cash_sale(&db, &pid, 1).unwrap();
         let sh1 = db.get_active_shift().unwrap().unwrap();
         assert_eq!(shift_id_of(&db, &first.id), sh1.id);
-        db.close_shift(CloseShiftInput { shift_id: sh1.id.clone(), actual_cash: None, note: None })
+        db.close_shift(CloseShiftInput { shift_id: sh1.id.clone(), actual_cash: None, actual_transfer: None, note: None })
             .unwrap();
         let second = cash_sale(&db, &pid, 2).unwrap();
         let sh2 = db.get_active_shift().unwrap().expect("new shift");
@@ -3818,7 +3949,7 @@ mod tests {
     // ---------- ก่อนปล่อย 2.0.9: PP-11, PP-12, PP-23 ----------
     fn close_active(db: &Db) -> Shift {
         let id = db.get_active_shift().unwrap().unwrap().id;
-        db.close_shift(CloseShiftInput { shift_id: id, actual_cash: None, note: None }).unwrap()
+        db.close_shift(CloseShiftInput { shift_id: id, actual_cash: None, actual_transfer: None, note: None }).unwrap()
     }
 
     #[test]
@@ -3946,5 +4077,222 @@ mod tests {
         assert!(!b.apply_pulled(&changes).unwrap());
         cleanup(&pa);
         cleanup(&pb);
+    }
+
+    // ---------- รอบทำงานและเงินโอนที่ตรวจได้ ----------
+    fn close_input(id: &str, cash: Option<f64>, transfer: Option<f64>) -> CloseShiftInput {
+        CloseShiftInput { shift_id: id.into(), actual_cash: cash, actual_transfer: transfer, note: None }
+    }
+
+    #[test]
+    fn close_shift_keeps_counted_transfer_and_syncs_it() {
+        let (a, pa) = temp_db();
+        let (b, pb) = temp_db();
+        login(&a, "staffa", "staff");
+        let id = a.ensure_shift("").unwrap().id;
+        let closed = a.close_shift_by_user(close_input(&id, Some(325.0), Some(200.0))).unwrap();
+        assert_eq!((closed.actual_cash, closed.actual_transfer, closed.cash_diff), (Some(325.0), Some(200.0), Some(325.0)));
+        transfer(&a, &b);
+        let seen = b.list_shifts(10).unwrap().into_iter().find(|s| s.id == id).unwrap();
+        assert_eq!((seen.actual_cash, seen.actual_transfer), (Some(325.0), Some(200.0)));
+        cleanup(&pa);
+        cleanup(&pb);
+    }
+
+    #[test]
+    fn staff_must_count_both_but_owner_may_skip() {
+        let (db, path) = temp_db();
+        login(&db, "staffa", "staff");
+        let id = db.ensure_shift("").unwrap().id;
+        for (c, t) in [(None, Some(0.0)), (Some(0.0), None), (None, None)] {
+            let err = db.close_shift_by_user(close_input(&id, c, t)).unwrap_err();
+            assert_eq!(err, "กรุณากรอกเงินสดและเงินโอนที่ตรวจได้ (ไม่มีให้ใส่ 0)");
+        }
+        let err = db.close_shift_by_user(close_input(&id, Some(0.0), Some(-1.0))).unwrap_err();
+        assert_eq!(err, "ยอดเงินโอนที่ตรวจได้ต้องไม่ติดลบ");
+        db.close_shift_by_user(close_input(&id, Some(0.0), Some(0.0))).unwrap();
+
+        login(&db, "owner1", "owner");
+        let id = db.ensure_shift("").unwrap().id;
+        assert_eq!(db.close_shift_by_user(close_input(&id, None, None)).unwrap().actual_transfer, None);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn staff_login_still_closes_the_previous_users_shift() {
+        let (db, path) = temp_db();
+        login(&db, "staffa", "staff");
+        let old = db.ensure_shift("").unwrap().id;
+        login(&db, "staffb", "staff");
+        assert_ne!(db.ensure_shift("").unwrap().id, old);
+        let closed = db.list_shifts(10).unwrap().into_iter().find(|s| s.id == old).unwrap();
+        assert_eq!((closed.status.as_str(), closed.actual_transfer), ("CLOSED", None));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn v10_database_gains_counted_transfer_and_keeps_shifts() {
+        let (mut db, path) = temp_db();
+        login(&db, "owner1", "owner");
+        let id = db.ensure_shift("").unwrap().id;
+        db.conn.execute_batch("ALTER TABLE shifts DROP COLUMN actual_transfer; PRAGMA user_version = 10;").unwrap();
+        db.close_file().unwrap();
+        db.reopen().unwrap();
+        let sh = db.list_shifts(10).unwrap().remove(0);
+        assert_eq!((sh.id, sh.actual_transfer), (id, None));
+        cleanup(&path);
+    }
+
+    fn put_shift(db: &Db, id: &str, staff: &str, device_no: i64, opened: &str, closed: Option<&str>) {
+        db.conn
+            .execute(
+                "INSERT INTO shifts (id,shop_id,device_no,staff,status,opened_at,closed_at,updated_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,'')",
+                params![id, db.shop_id(), device_no, staff, if closed.is_some() { "CLOSED" } else { "OPEN" }, opened, closed],
+            )
+            .unwrap();
+    }
+
+    fn put_sale(db: &Db, id: &str, total: f64, created: &str, shift_id: &str) {
+        db.conn
+            .execute(
+                "INSERT INTO sales (id,shop_id,receipt_no,total,paid,change,payment,shift_id,created_at,updated_at)
+                 VALUES (?1,?2,?1,?3,?3,0,'CASH',?4,?5,'')",
+                params![id, db.shop_id(), total, shift_id, created],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO sale_items (id,shop_id,sale_id,product_id,name,unit,price,qty,subtotal,created_at)
+                 VALUES (?1,?2,?1,'p1','กล่อง','ใบ',?3,1,?3,?4)",
+                params![id, db.shop_id(), total, created],
+            )
+            .unwrap();
+    }
+
+    fn bai_ploen_dee(db: &Db) {
+        put_shift(db, "sh1", "staffa", 3, "2026-12-25 22:55:53", Some("2026-12-26 01:44:35"));
+        put_shift(db, "sh2", "staffa", 3, "2026-12-26 01:49:25", Some("2026-12-26 08:18:29"));
+        put_shift(db, "sh3", "staffb", 3, "2026-12-26 08:19:14", None);
+        put_sale(db, "b1", 3220.0, "2026-12-25 23:30:00", "sh1");
+        put_sale(db, "b2", 352.0, "2026-12-26 00:30:00", "sh1");
+        put_sale(db, "b3", 525.0, "2026-12-26 03:00:00", "sh2");
+        put_sale(db, "b4", 160.0, "2026-12-26 09:12:00", "sh3");
+    }
+
+    /// ยอดของช่วงวันที่ พร้อมตรวจว่ารายงานทุกตัวให้ยอดเดียวกัน
+    fn total_of(db: &Db, from: &str, to: &str) -> f64 {
+        let opt = |s: &str| (!s.is_empty()).then(|| s.to_string());
+        let f = SalesFilter { from: opt(from), to: opt(to), status: None, q: None };
+        let total = db.sales_summary(&f).unwrap().total;
+        let list: f64 = db.list_sales(&f).unwrap().iter().map(|s| s.total).sum();
+        let items: f64 = db
+            .sales_item_summary(f.from.as_deref(), f.to.as_deref())
+            .unwrap()
+            .iter()
+            .map(|i| i.subtotal)
+            .sum();
+        let rounds: f64 = db.round_summary(&f).unwrap().iter().map(|r| r.total).sum();
+        assert_eq!((list, items, rounds), (total, total, total), "{from}..{to}");
+        total
+    }
+
+    #[test]
+    fn sales_after_midnight_count_on_the_day_the_round_started() {
+        let (db, path) = temp_db();
+        bai_ploen_dee(&db);
+        assert_eq!(total_of(&db, "2026-12-24", "2026-12-24"), 0.0);
+        assert_eq!(total_of(&db, "2026-12-25", "2026-12-25"), 4097.0);
+        assert_eq!(total_of(&db, "2026-12-26", "2026-12-26"), 160.0);
+        assert_eq!(total_of(&db, "2026-12-25", "2026-12-26"), 4257.0);
+        assert_eq!(total_of(&db, "", ""), 4257.0);
+        assert_eq!(total_of(&db, "2026-12-26", ""), 160.0);
+        assert_eq!(total_of(&db, "", "2026-12-25"), 4097.0);
+
+        let f = SalesFilter { from: Some("2026-12-25".into()), to: Some("2026-12-26".into()), status: None, q: None };
+        let rounds: Vec<_> = db
+            .round_summary(&f)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.staff, r.started_at, r.ended_at, r.bills, r.total))
+            .collect();
+        assert_eq!(
+            rounds,
+            vec![
+                ("staffa".into(), "2026-12-25 22:55:53".into(), Some("2026-12-26 08:18:29".to_string()), 3, 4097.0),
+                ("staffb".into(), "2026-12-26 08:19:14".into(), None, 1, 160.0),
+            ]
+        );
+        cleanup(&path);
+    }
+
+    #[test]
+    fn forgotten_open_shift_does_not_pull_todays_sales_back() {
+        let (db, path) = temp_db();
+        put_shift(&db, "old", "staffc", 4, "2026-12-24 23:20:31", None);
+        put_sale(&db, "c1", 1.0, "2026-12-25 23:20:30", "old");
+        put_sale(&db, "c2", 2.0, "2026-12-26 10:00:00", "old");
+        put_sale(&db, "c3", 4.0, "2026-12-26 00:01:00", "");
+        assert_eq!(total_of(&db, "2026-12-24", "2026-12-24"), 1.0);
+        assert_eq!(total_of(&db, "2026-12-25", "2026-12-25"), 0.0);
+        assert_eq!(total_of(&db, "2026-12-26", "2026-12-26"), 6.0);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn business_day_follows_the_open_round() {
+        let (db, path) = temp_db();
+        assert_eq!(db.business_day_at("2026-12-26 01:00:00").unwrap(), "2026-12-26");
+        db.set_local("device_no", "3").unwrap();
+        put_shift(&db, "sh1", "staffa", 3, "2026-12-25 22:55:53", Some("2026-12-26 01:44:35"));
+        // เพิ่งสรุปยอดหลังเที่ยงคืน เปิดประวัติบิลต้องยังเห็นรอบที่เพิ่งจบ
+        assert_eq!(db.business_day_at("2026-12-26 01:46:00").unwrap(), "2026-12-25");
+        assert_eq!(db.business_day_at("2026-12-26 03:44:35").unwrap(), "2026-12-25");
+        assert_eq!(db.business_day_at("2026-12-26 03:44:36").unwrap(), "2026-12-26");
+        put_shift(&db, "sh2", "staffa", 3, "2026-12-26 01:49:25", None);
+        assert_eq!(db.business_day_at("2026-12-26 03:00:00").unwrap(), "2026-12-25");
+        assert_eq!(db.business_day_at("2026-12-26 22:55:52").unwrap(), "2026-12-25");
+        assert_eq!(db.business_day_at("2026-12-26 22:55:53").unwrap(), "2026-12-26");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn long_chain_of_one_account_never_counts_a_bill_twice() {
+        let (db, path) = temp_db();
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
+        let at = |min: i64| (start + chrono::Duration::minutes(min)).format("%Y-%m-%d %H:%M:%S").to_string();
+        let opens: Vec<i64> = (0..90).map(|i| 360 + i * 480 + i * i * 11 % 101 % 21 - 10).collect();
+        for (i, m) in opens.iter().enumerate() {
+            let id = format!("c{i}");
+            let end = opens.get(i + 1).copied().unwrap_or(m + 480) - 1;
+            put_shift(&db, &id, "shared", 9, &at(*m), Some(&at(end)));
+            put_sale(&db, &format!("x{i}"), 1.0, &at(m + 5), &id);
+            put_sale(&db, &format!("y{i}"), 1.0, &at(m + 400), &id);
+        }
+        let mut seen: HashMap<String, i32> = HashMap::new();
+        for d in 0..32 {
+            let day = Some(at(d * 1440)[..10].to_string());
+            let f = SalesFilter { from: day.clone(), to: day, status: None, q: None };
+            for s in db.list_sales(&f).unwrap() {
+                *seen.entry(s.id).or_default() += 1;
+            }
+        }
+        assert_eq!(seen.len(), 180);
+        assert!(seen.values().all(|n| *n == 1), "{seen:?}");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn round_join_uses_an_index() {
+        let (db, path) = temp_db();
+        let (w_sql, binds) = db.sales_where(&SalesFilter::default()).unwrap();
+        let mut stmt = db.conn.prepare(&format!("EXPLAIN QUERY PLAN SELECT s.id, rm.s FROM sales s {w_sql}")).unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(rusqlite::params_from_iter(binds.iter()), |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(plan.iter().any(|p| p.contains("SEARCH rm USING AUTOMATIC")), "{plan:?}");
+        cleanup(&path);
     }
 }

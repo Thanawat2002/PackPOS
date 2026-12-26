@@ -30,6 +30,17 @@ export const int = (n: number | string | null | undefined): string =>
 export const todayStr = (): string =>
   new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Bangkok' });
 
+/** เวลาท้องถิ่นของเครื่อง รูปแบบเดียวกับที่เก็บในฐานข้อมูล */
+export const nowStr = (): string => new Date().toLocaleString('sv-SE');
+
+const LONG_SHIFT_MS = 16 * 3600_000;
+const ms = (s: string): number => Date.parse(`${s.replace(' ', 'T')}Z`);
+
+export const LONG_SHIFT_TEXT = 'เปิดนานเกิน 16 ชม. อาจลืมสรุปยอด';
+
+export const isLongShift = (openedAt: string, now: string): boolean =>
+  ms(now) - ms(openedAt) > LONG_SHIFT_MS;
+
 export const r2 = (n: number): number => Math.round(n * 100) / 100;
 
 const sizeRank = (s: string): number => {

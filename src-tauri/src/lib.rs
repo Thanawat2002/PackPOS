@@ -1,6 +1,7 @@
 mod db;
 mod license;
 mod printer;
+mod rounds;
 mod sync;
 
 use std::collections::HashMap;
@@ -14,7 +15,7 @@ use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
 
 use db::{
     AddMovementInput, CloseShiftInput, CreateSaleInput, Db, Movement, MovementFilter,
-    OpenShiftInput, Product, Sale, SalesFilter, SalesItemSummaryRow, SalesSummary,
+    OpenShiftInput, Product, RoundSummary, Sale, SalesFilter, SalesItemSummaryRow, SalesSummary,
     SaveProductInput, Shift,
 };
 use license::LicenseStatus;
@@ -83,6 +84,7 @@ struct SyncConfigView {
 struct DailyReportData {
     summary: SalesSummary,
     items: Vec<SalesItemSummaryRow>,
+    rounds: Vec<RoundSummary>,
     printed_at: String,
 }
 
@@ -239,6 +241,11 @@ fn sales_summary(
 }
 
 #[tauri::command(async)]
+fn business_day(state: State<'_, AppState>) -> Result<String, String> {
+    state.db.lock().map_err(|_| "DB lock error")?.business_day()
+}
+
+#[tauri::command(async)]
 fn daily_report(
     state: State<'_, AppState>,
     from: Option<String>,
@@ -256,10 +263,12 @@ fn daily_report(
     );
     let summary = guard.sales_summary(&f)?;
     let items = guard.sales_item_summary(f.from.as_deref(), f.to.as_deref())?;
+    let rounds = guard.round_summary(&f)?;
     let printed_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     Ok(DailyReportData {
         summary,
         items,
+        rounds,
         printed_at,
     })
 }
@@ -432,7 +441,7 @@ fn close_shift(
     let sh = {
         let guard = state.db.lock().map_err(|_| "DB lock error")?;
         license::assert_writable(&guard)?;
-        guard.close_shift(input)?
+        guard.close_shift_by_user(input)?
     };
     spawn_kick_sync(&state, app);
     Ok(sh)
@@ -721,6 +730,7 @@ pub fn run() {
             list_sales,
             get_sale,
             sales_summary,
+            business_day,
             daily_report,
             void_sale,
             get_settings,

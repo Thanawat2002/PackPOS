@@ -13,12 +13,14 @@ import {
   RefreshCw,
   Settings,
   Shield,
+  TriangleAlert,
   ShoppingCart,
   Tag,
   User,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { isLongShift, LONG_SHIFT_TEXT, nowStr } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { DesktopPage, Shift, SyncStatus } from '@/types';
 
@@ -62,6 +64,7 @@ export function Sidebar({
   const isStaff = role === 'staff';
   const navItems = isStaff ? NAV_ITEMS.filter((item) => item.id !== 'categories') : NAV_ITEMS;
   const mustSummarize = isStaff && Boolean(activeShift);
+  const longShift = Boolean(activeShift && isLongShift(activeShift.opened_at, nowStr()));
   const roleMeta =
     role === 'admin'
       ? { label: 'แอดมิน', cls: 'bg-violet-500/20 text-violet-300 border-violet-400/30', Icon: Shield }
@@ -121,6 +124,7 @@ export function Sidebar({
                 <CheckCircle2 className="h-3.5 w-3.5" />
               )}
               <span>{activeShift ? 'สรุปยอด' : 'สรุปแล้ว'}</span>
+              {longShift && <TriangleAlert className="h-3.5 w-3.5 text-amber-400" />}
             </button>
 
             <button
@@ -241,7 +245,13 @@ export function Sidebar({
 
           <button
             onClick={onOpenShiftModal}
-            title={activeShift ? 'คลิกเพื่อสรุปยอดการทำงาน' : 'สรุปยอดเรียบร้อยแล้ว'}
+            title={
+              longShift
+                ? `กะนี้${LONG_SHIFT_TEXT}`
+                : activeShift
+                  ? 'คลิกเพื่อสรุปยอดการทำงาน'
+                  : 'สรุปยอดเรียบร้อยแล้ว'
+            }
             className={cn(
               'flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-2 py-2 font-medium transition-colors lg:justify-between lg:px-2.5',
               activeShift
@@ -258,6 +268,7 @@ export function Sidebar({
               <span className="hidden truncate lg:inline">
                 {activeShift ? 'สรุปยอด' : 'สรุปยอดแล้ว'}
               </span>
+              {longShift && <TriangleAlert className="h-4 w-4 shrink-0 text-amber-400" />}
             </div>
           </button>
 

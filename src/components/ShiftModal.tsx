@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api';
-import { int, money, r2 } from '@/lib/format';
+import { int, isLongShift, LONG_SHIFT_TEXT, money, nowStr, r2 } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { SettingsMap, Shift } from '@/types';
 
@@ -37,6 +37,29 @@ function fmtDt(s?: string | null): string {
   return m[4] ? `${m[3]}-${m[2]}-${m[1]} ${m[4]}` : `${m[3]}-${m[2]}-${m[1]}`;
 }
 
+function DiffLine({ label, diff }: { label: string; diff: number | null }) {
+  if (diff === null) return null;
+  return (
+    <div
+      className={cn(
+        'flex items-center justify-between rounded-lg px-3 py-2 text-sm font-medium',
+        diff === 0
+          ? 'bg-emerald-50 text-emerald-800'
+          : diff > 0
+            ? 'bg-sky-50 text-sky-800'
+            : 'bg-red-50 text-red-800'
+      )}
+    >
+      <span>{label}</span>
+      <span className="font-bold">
+        {diff === 0
+          ? 'ตรงยอด (0.00)'
+          : `${diff > 0 ? '+' : ''}${money(diff)} (${diff > 0 ? 'เกิน' : 'ขาด'})`}
+      </span>
+    </div>
+  );
+}
+
 export function ShiftModal({
   open,
   onOpenChange,
@@ -53,12 +76,14 @@ export function ShiftModal({
     accountRole === 'admin' ? 'แอดมิน' : accountRole === 'staff' ? 'พนักงาน' : 'เจ้าของร้าน';
   const [busy, setBusy] = useState(false);
   const [actualCash, setActualCash] = useState('');
+  const [actualTransfer, setActualTransfer] = useState('');
   const [note, setNote] = useState('');
   const [closedSummary, setClosedSummary] = useState<Shift | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setActualCash('');
+    setActualTransfer('');
     setNote('');
     setClosedSummary(null);
     onChanged();
@@ -66,16 +91,23 @@ export function ShiftModal({
 
   const displayShift = activeShift || closedSummary;
   const expectedCash = displayShift ? r2(displayShift.cash_sales) : 0;
-  const countedNum = actualCash.trim() === '' ? null : Number(actualCash);
-  const previewDiff =
-    countedNum != null && Number.isFinite(countedNum) ? r2(countedNum - expectedCash) : null;
+  const expectedTransfer = displayShift ? r2(displayShift.transfer_sales) : 0;
+  const diffOf = (typed: string, expected: number) =>
+    typed.trim() !== '' && Number.isFinite(Number(typed)) ? r2(Number(typed) - expected) : null;
+  const previewDiff = diffOf(actualCash, expectedCash);
+  const transferDiff = diffOf(actualTransfer, expectedTransfer);
+  const optional = isStaff ? '' : ' · ไม่บังคับ';
+  const missingCount = isStaff && (previewDiff === null || transferDiff === null);
 
   async function handleSummarize() {
     if (!activeShift) return;
-    if (actualCash.trim() !== '') {
-      const n = Number(actualCash);
+    for (const [typed, label] of [
+      [actualCash, 'ยอดเงินสดที่นับได้'],
+      [actualTransfer, 'ยอดเงินโอนที่ตรวจได้'],
+    ]) {
+      const n = Number(typed);
       if (!Number.isFinite(n) || n < 0) {
-        toast.error('ยอดเงินสดที่นับได้ต้องไม่ติดลบ');
+        toast.error(`${label}ต้องไม่ติดลบ`);
         return;
       }
     }
@@ -84,6 +116,7 @@ export function ShiftModal({
       const closed = await api.closeShift({
         shift_id: activeShift.id,
         actual_cash: actualCash.trim() === '' ? null : r2(Number(actualCash)),
+        actual_transfer: actualTransfer.trim() === '' ? null : r2(Number(actualTransfer)),
         note: note.trim(),
       });
       setClosedSummary(closed);
@@ -141,6 +174,12 @@ export function ShiftModal({
             <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm font-medium text-emerald-800">
               <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
               <span>สรุปยอดเรียบร้อยแล้ว ตอนนี้สามารถกดออกจากระบบได้</span>
+            </div>
+          )}
+
+          {activeShift && isLongShift(activeShift.opened_at, nowStr()) && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-800">
+              กะนี้{LONG_SHIFT_TEXT}
             </div>
           )}
 
@@ -217,7 +256,7 @@ export function ShiftModal({
           {activeShift && (
             <div className="grid gap-3">
               <label className="grid gap-1 text-xs font-medium text-slate-700">
-                ยอดเงินสดที่นับได้จริง (บาท · ไม่บังคับ)
+                ยอดเงินสดที่นับได้จริง (บาท{optional})
                 <Input
                   type="number"
                   step="0.01"
@@ -229,24 +268,31 @@ export function ShiftModal({
                 />
               </label>
 
-              {previewDiff !== null && (
-                <div
-                  className={cn(
-                    'flex items-center justify-between rounded-lg px-3 py-2 text-sm font-medium',
-                    previewDiff === 0
-                      ? 'bg-emerald-50 text-emerald-800'
-                      : previewDiff > 0
-                        ? 'bg-sky-50 text-sky-800'
-                        : 'bg-red-50 text-red-800'
-                  )}
-                >
-                  <span>ส่วนต่างเงินสด (นับจริง - ยอดขายสด)</span>
-                  <span className="font-bold">
-                    {previewDiff === 0
-                      ? 'ตรงยอด (0.00)'
-                      : `${previewDiff > 0 ? '+' : ''}${money(previewDiff)} (${previewDiff > 0 ? 'เกิน' : 'ขาด'})`}
-                  </span>
-                </div>
+              <DiffLine label="ส่วนต่างเงินสด (นับจริง - ยอดขายสด)" diff={previewDiff} />
+
+              <label className="grid gap-1 text-xs font-medium text-slate-700">
+                ยอดเงินโอนที่ตรวจได้จริง (บาท{optional})
+                <Input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={actualTransfer}
+                  onChange={(e) => setActualTransfer(e.target.value)}
+                  placeholder={`ยอดขายโอนในระบบ ${money(expectedTransfer)}`}
+                  disabled={readOnly || busy}
+                />
+              </label>
+              <DiffLine label="ส่วนต่างเงินโอน (ตรวจได้ - ยอดขายโอน)" diff={transferDiff} />
+
+              {Boolean(previewDiff && transferDiff) &&
+                r2((previewDiff || 0) + (transferDiff || 0)) === 0 && (
+                  <p className="text-xs text-sky-700">ยอดรวมตรง อาจเลือกวิธีจ่ายสลับกัน</p>
+                )}
+
+              {missingCount && (
+                <p className="text-xs text-amber-700">
+                  กรอกเงินสดและเงินโอนให้ครบก่อนสรุปยอด (ไม่มีให้ใส่ 0)
+                </p>
               )}
 
               <label className="grid gap-1 text-xs font-medium text-slate-700">
@@ -273,7 +319,7 @@ export function ShiftModal({
             {activeShift && (
               <Button
                 type="button"
-                disabled={readOnly || busy}
+                disabled={readOnly || busy || missingCount}
                 onClick={handleSummarize}
               >
                 <ClipboardCheck className="h-4 w-4" />

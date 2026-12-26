@@ -12,7 +12,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { RelTimeBadge } from '@/components/StatusBadges';
-import { addDays, int, money, rangeDays, thDay } from '@/lib/format';
+import { addDays, int, money, rangeDays, thDay, ROUND_DAY_HINT } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { ApiFn, DailyRow, RangeId, Shop, SummaryResponse } from '@/types';
 
@@ -223,6 +223,8 @@ export function OverviewPage({ api, shops, forcedShopId, onShopsChange }: Overvi
           <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} />
         </Button>
       </div>
+
+      <p className="text-xs text-muted-foreground">{ROUND_DAY_HINT}</p>
 
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5 sm:gap-3">
         {kpis.map(([l, v, s], idx) => (

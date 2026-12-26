@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { money, r2, sortProducts } from '@/lib/format';
+import { money, r2, sortProducts, isLongShift } from '@/lib/format';
 import type { Product } from '@/types';
 
 const mkProd = (over: Partial<Product>): Product => ({
@@ -42,5 +42,12 @@ describe('format helpers', () => {
     list.sort(sortProducts);
     // In Thai locale ('th'), Thai characters ('กล่อง') sort before Latin ('Coke'), and AA sorts before 2B
     expect(list.map((p) => p.id)).toEqual(['d', 'c', 'b', 'a']);
+  });
+});
+
+describe('isLongShift', () => {
+  test('เตือนเมื่อเปิดกะเกิน 16 ชม.', () => {
+    expect(isLongShift('2026-12-25 10:00:00', '2026-12-26 02:00:00')).toBe(false);
+    expect(isLongShift('2026-12-25 10:00:00', '2026-12-26 02:00:01')).toBe(true);
   });
 });
