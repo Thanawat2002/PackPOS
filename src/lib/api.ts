@@ -56,6 +56,7 @@ export const api = {
     invoke<SalesSummary>('sales_summary', { filter: filter || null }),
   dailyReport: (from?: string, to?: string) =>
     invoke<DailyReportData>('daily_report', { from: from || null, to: to || null }),
+  businessDay: () => invoke<string>('business_day'),
   voidSale: (id: string, reason: string) => invoke<Sale>('void_sale', { id, reason }),
 
   getSettings: () => invoke<SettingsMap>('get_settings'),
@@ -76,7 +77,12 @@ export const api = {
     invoke<Shift>('open_shift', { input }),
   updateShiftOpeningCash: (shift_id: string, opening_cash: number) =>
     invoke<Shift>('update_shift_opening_cash', { shiftId: shift_id, openingCash: opening_cash }),
-  closeShift: (input: { shift_id: string; actual_cash?: number | null; note?: string }) =>
+  closeShift: (input: {
+    shift_id: string;
+    actual_cash?: number | null;
+    actual_transfer?: number | null;
+    note?: string;
+  }) =>
     invoke<Shift>('close_shift', { input }),
   listShifts: (limit = 50) => invoke<Shift[]>('list_shifts', { limit }),
 

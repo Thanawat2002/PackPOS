@@ -1,3 +1,4 @@
+import { r2 } from '@/lib/format';
 import type { DailyReportData, Movement, Sale, SettingsMap, Shift } from '@/types';
 
 const TITLE: Record<string, string> = {
@@ -194,7 +195,17 @@ export function buildDailySummary(
   report: DailyReportData & { from?: string; to?: string },
   settings: SettingsMap
 ) {
-  const { from, to, summary, items, printed_at } = report;
+  const { from, to, summary, items, rounds, printed_at } = report;
+  const at = (s: string) => `${s.slice(8, 10)}/${s.slice(5, 7)} ${s.slice(11, 16)}`;
+  const roundRows = (rounds || [])
+    .map((r) => {
+      const time = r.started_at ? `${at(r.started_at)} - ${r.ended_at ? at(r.ended_at) : 'กำลังทำงาน'}` : '';
+      return `
+      <tr><td colspan="2" class="item-name">${esc(r.staff || 'บิลที่ไม่อยู่ในรอบ')}</td></tr>
+      ${time ? `<tr><td colspan="2" class="small">${time}</td></tr>` : ''}
+      <tr><td class="item-qty">${r.bills} บิล</td><td class="r">${money(r.total)}</td></tr>`;
+    })
+    .join('');
   const period = from === to ? fmtDay(from) : `${fmtDay(from)} - ${fmtDay(to)}`;
   const itemRows = (items || [])
     .map(
@@ -212,6 +223,7 @@ export function buildDailySummary(
       ${row('ยอดขายรวม', money(summary.total || 0), 'total')}
       ${Number(summary.voided) > 0 ? row('บิลยกเลิก', `${summary.voided} บิล`) : ''}
     </table>
+    ${roundRows ? `<hr><div class="b small">ยอดตามรอบทำงาน</div><table>${roundRows}</table>` : ''}
     ${itemRows ? `<hr><div class="b small">สรุปรายการขาย</div><table>${itemRows}</table>` : ''}
     <hr>`;
   return page(
@@ -223,13 +235,10 @@ export function buildDailySummary(
 }
 
 export function buildShiftReport(shift: Shift, settings: SettingsMap) {
-  const diff = shift.cash_diff ?? 0;
-  const diffLabel =
-    shift.cash_diff == null
-      ? '-'
-      : diff === 0
-        ? 'ตรงยอด (0.00)'
-        : `${diff > 0 ? '+' : ''}${money(diff)} (${diff > 0 ? 'เกิน' : 'ขาด'})`;
+  const diffLabel = (diff: number) =>
+    diff === 0
+      ? 'ตรงยอด (0.00)'
+      : `${diff > 0 ? '+' : ''}${money(diff)} (${diff > 0 ? 'เกิน' : 'ขาด'})`;
   const body = `
     <table>
       ${row('จำนวนบิล', `${shift.bill_count || 0} บิล`)}
@@ -246,8 +255,17 @@ export function buildShiftReport(shift: Shift, settings: SettingsMap) {
       ${row('ยอดขายเงินสด', money(shift.cash_sales || 0))}
       ${row('เงินสดที่ควรมี', money(shift.expected_cash || 0), 'b')}
       ${shift.actual_cash != null ? row('เงินสดนับได้จริง', money(shift.actual_cash), 'b') : ''}
-      ${shift.cash_diff != null ? row('ส่วนต่างเงินสด', diffLabel, 'b') : ''}
+      ${shift.cash_diff != null ? row('ส่วนต่างเงินสด', diffLabel(shift.cash_diff), 'b') : ''}
     </table>
+    ${
+      shift.actual_transfer != null
+        ? `<hr><div class="b small">สรุปเงินโอน</div><table>
+      ${row('ยอดขายโอนเงิน', money(shift.transfer_sales || 0))}
+      ${row('เงินโอนตรวจได้จริง', money(shift.actual_transfer), 'b')}
+      ${row('ส่วนต่างเงินโอน', diffLabel(r2(shift.actual_transfer - shift.transfer_sales)), 'b')}
+    </table>`
+        : ''
+    }
     ${shift.note ? `<div class="note small">หมายเหตุ: ${esc(shift.note)}</div>` : ''}
     <hr>`;
   return page(
