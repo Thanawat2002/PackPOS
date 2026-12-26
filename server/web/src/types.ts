@@ -17,7 +17,7 @@ export interface MeResponse {
   shops: ShopBrief[];
 }
 
-export type PageId = 'overview' | 'stock' | 'sales' | 'shifts' | 'staff' | 'shops';
+export type PageId = 'overview' | 'stock' | 'sales' | 'shifts' | 'hours' | 'staff' | 'shops';
 
 export type RangeId = 'today' | 'yesterday' | '7' | '30' | 'month';
 
@@ -142,6 +142,34 @@ export interface Shift {
   round_id: string;
   round_started_at: string;
   round_day: string;
+}
+
+export interface HoursShift {
+  id: string;
+  staff: string;
+  shop_id: string;
+  shop_code?: string;
+  shop_name?: string;
+  device_no: number;
+  day: string;
+  state: 'ok' | 'open' | 'review';
+  seconds: number;
+  opened_at: string;
+  closed_at: string | null;
+  raw_opened_at: string;
+  raw_closed_at: string | null;
+  edit: { reason: string; edited_by: string; edited_at: string } | null;
+  bills?: number;
+  last_bill_at?: string | null;
+}
+
+export interface StaffHours {
+  staff: string;
+  seconds: number;
+  days: number;
+  review: number;
+  open: number;
+  shifts: HoursShift[];
 }
 
 export interface ShiftMovement {

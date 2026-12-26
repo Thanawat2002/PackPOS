@@ -6,6 +6,7 @@
 // สิทธิ์: Authorization: Bearer <token ของร้าน>  → เห็น/เขียนได้เฉพาะข้อมูลร้านตัวเอง
 //         Bearer <session token จาก /api/admin/login> หรือ <ADMIN_TOKEN> → หน้าเจ้าของ (/api/admin/*)
 
+import { MAX_SHIFT_SECONDS, secondsBetween, staffHours } from './hours.js';
 import { assignRounds, BILL_DAY_SQL, ROUND_JOIN_SQL, roundMapJson } from './rounds.js';
 
 // ต้องตรงกับ COLUMNS / SYNC_TABLES ฝั่งโปรแกรม (db.js)
@@ -961,6 +962,7 @@ async function adminDeleteShop(env, code) {
     env.DB.prepare('DELETE FROM sale_items WHERE shop_id = ?').bind(shop.id),
     env.DB.prepare('DELETE FROM sales WHERE shop_id = ?').bind(shop.id),
     env.DB.prepare('DELETE FROM shifts WHERE shop_id = ?').bind(shop.id),
+    env.DB.prepare('DELETE FROM shift_time_edits WHERE shop_id = ?').bind(shop.id),
     env.DB.prepare('DELETE FROM movements WHERE shop_id = ?').bind(shop.id),
     env.DB.prepare('DELETE FROM products WHERE shop_id = ?').bind(shop.id),
     env.DB.prepare('DELETE FROM shop_settings WHERE shop_id = ?').bind(shop.id),
@@ -1338,6 +1340,76 @@ async function adminShifts(env, url, who) {
   return json({ ok: true, shifts, truncated });
 }
 
+// ---------- ชั่วโมงพนักงานรายเดือน ----------
+async function adminHours(env, url, who) {
+  const month = url.searchParams.get('month') || '';
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return fail(400, 'เดือนไม่ถูกต้อง');
+  const scopeIds = resolveScopeIds(who, url.searchParams.get('shop'));
+  const sf = inClause('shop_id', scopeIds);
+  const sfShop = inClause('id', scopeIds);
+  const [shifts, edits, shops] = await env.DB.batch([
+    env.DB.prepare(`SELECT id, shop_id, device_no, staff, opened_at, closed_at FROM shifts WHERE 1 = 1${sf.sql}`).bind(...sf.args),
+    env.DB.prepare(`SELECT * FROM shift_time_edits WHERE 1 = 1${sf.sql}`).bind(...sf.args),
+    env.DB.prepare(`SELECT id, code, name FROM shops WHERE 1 = 1${sfShop.sql}`).bind(...sfShop.args),
+  ]);
+  let staff = staffHours(shifts.results, new Map(edits.results.map((e) => [e.shift_id, e])), month, shopLocalNow());
+  if (url.searchParams.get('role') === 'staff') {
+    const keep = new Set((await onlyStaffRounds(env, staff.map((p) => ({ staff: p.staff, ids: p.shifts.map((s) => s.id) })))).map((g) => g.staff));
+    staff = staff.filter((p) => keep.has(p.staff));
+  }
+  // บิลสุดท้ายช่วยให้เจ้าของเดาเวลาเลิกงานจริงของกะที่ลืมปิดได้
+  const { results: bills } = await env.DB.prepare(
+    `SELECT shift_id, COUNT(*) AS bills, MAX(created_at) AS last_bill_at FROM sales
+     WHERE shift_id IN (SELECT value FROM json_each(?)) GROUP BY shift_id`
+  ).bind(JSON.stringify(staff.flatMap((p) => p.shifts.map((s) => s.id)))).all();
+  const billOf = new Map(bills.map((b) => [b.shift_id, b]));
+  const shopOf = new Map(shops.results.map((s) => [s.id, s]));
+  for (const p of staff) {
+    p.shifts = p.shifts.map((s) => ({
+      ...s,
+      shop_code: shopOf.get(s.shop_id)?.code || '',
+      shop_name: shopOf.get(s.shop_id)?.name || '',
+      bills: billOf.get(s.id)?.bills || 0,
+      last_bill_at: billOf.get(s.id)?.last_bill_at || null,
+    }));
+  }
+  return json({ ok: true, month, staff });
+}
+
+const MAX_EDIT_SECONDS = 24 * 3600;
+function validLocalTime(s) {
+  if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) return false;
+  const t = new Date(`${s.replace(' ', 'T')}Z`);
+  return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 19).replace('T', ' ') === s; // กันวันที่ไม่มีจริง เช่น 31 ก.พ.
+}
+
+async function adminEditShiftTime(req, env, id, who) {
+  const sh = await env.DB.prepare('SELECT shop_id, opened_at, closed_at FROM shifts WHERE id = ?').bind(id).first();
+  if (!sh) return fail(404, 'ไม่พบกะนี้');
+  if (who.allowedShopIds && !who.allowedShopIds.has(sh.shop_id)) return fail(403, 'ไม่มีสิทธิ์แก้กะนี้');
+  if (req.method === 'DELETE') {
+    await env.DB.prepare('DELETE FROM shift_time_edits WHERE shift_id = ?').bind(id).run();
+    return json({ ok: true });
+  }
+  const body = await req.json().catch(() => ({}));
+  const opened = String(body?.opened_at || '');
+  const closed = String(body?.closed_at || '');
+  const reason = String(body?.reason || '').trim().slice(0, 200);
+  const now = shopLocalNow();
+  if (!sh.closed_at && secondsBetween(sh.opened_at, now) <= MAX_SHIFT_SECONDS) return fail(409, 'กะนี้กำลังทำงานอยู่ แก้ได้หลังปิดกะ');
+  if (!validLocalTime(opened) || !validLocalTime(closed)) return fail(400, 'เวลาไม่ถูกต้อง');
+  if (closed < opened) return fail(400, 'เวลาออกต้องไม่ก่อนเวลาเข้า');
+  if (closed > now) return fail(400, 'เวลาออกต้องไม่เกินเวลาปัจจุบัน');
+  if (secondsBetween(opened, closed) > MAX_EDIT_SECONDS) return fail(400, 'กะหนึ่งยาวได้ไม่เกิน 24 ชั่วโมง');
+  if (!reason) return fail(400, 'กรอกเหตุผลที่แก้เวลา');
+  await env.DB.prepare(
+    `INSERT INTO shift_time_edits (shift_id, shop_id, opened_at, closed_at, reason, edited_by, edited_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(shift_id) DO UPDATE SET opened_at = excluded.opened_at, closed_at = excluded.closed_at,
+       reason = excluded.reason, edited_by = excluded.edited_by, edited_at = excluded.edited_at`
+  ).bind(id, sh.shop_id, opened, closed, reason, who.username || 'admin', new Date().toISOString()).run();
+  return json({ ok: true });
+}
+
 async function adminShiftSales(env, shiftId, who) {
   const sh = await env.DB.prepare('SELECT id, shop_id, opened_at, closed_at FROM shifts WHERE id = ?').bind(shiftId).first();
   if (!sh) return fail(404, 'ไม่พบข้อมูลรอบการทำงานนี้');
@@ -1400,6 +1472,9 @@ async function route(req, env) {
         if (req.method === 'GET' && path === '/api/admin/shifts') return adminShifts(env, url, who);
         const shs = path.match(/^\/api\/admin\/shifts\/([A-Za-z0-9-]+)\/sales$/);
         if (shs && req.method === 'GET') return adminShiftSales(env, shs[1], who);
+        if (req.method === 'GET' && path === '/api/admin/hours') return adminHours(env, url, who);
+        const sht = path.match(/^\/api\/admin\/shifts\/([A-Za-z0-9-]+)\/time$/);
+        if (sht && ['POST', 'DELETE'].includes(req.method)) return adminEditShiftTime(req, env, sht[1], who);
 
         // จัดการบัญชีพนักงาน (เจ้าของร้านสร้าง/แก้/ลบพนักงานในร้านตัวเองได้)
         if (path === '/api/admin/staff' && req.method === 'GET') return listStaffAccounts(env, who);

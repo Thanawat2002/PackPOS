@@ -99,6 +99,18 @@ CREATE TABLE IF NOT EXISTS shifts (
 CREATE INDEX IF NOT EXISTS idx_shifts_seq ON shifts(shop_id, seq);
 CREATE INDEX IF NOT EXISTS idx_shifts_opened ON shifts(shop_id, opened_at);
 
+-- เวลาเข้า-ออกงานที่เจ้าของแก้ ใช้คิดชั่วโมงพนักงานเท่านั้น (เวลาจริงอยู่ใน shifts)
+CREATE TABLE IF NOT EXISTS shift_time_edits (
+  shift_id TEXT PRIMARY KEY,
+  shop_id TEXT NOT NULL,
+  opened_at TEXT NOT NULL,
+  closed_at TEXT NOT NULL,          -- เท่ากับ opened_at = ไม่นับกะนี้
+  reason TEXT NOT NULL,
+  edited_by TEXT NOT NULL,
+  edited_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_shift_time_edits_shop ON shift_time_edits(shop_id);
+
 CREATE TABLE IF NOT EXISTS sale_items (
   id TEXT PRIMARY KEY,
   shop_id TEXT NOT NULL,

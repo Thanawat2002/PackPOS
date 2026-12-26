@@ -5,7 +5,7 @@ const MAX_GAP = 2 * HOUR;
 const MAX_ROUND = 16 * HOUR;
 
 // เวลาในฐานข้อมูลเป็นเวลาท้องถิ่นของร้าน แปลงเป็นตัวเลขเพื่อหาผลต่างเท่านั้น
-const ms = (s) => Date.parse(`${s.replace(' ', 'T')}Z`);
+export const ms = (s) => Date.parse(`${s.replace(' ', 'T')}Z`);
 
 export function assignRounds(shifts) {
   const sorted = [...shifts].sort((a, b) => (a.opened_at + a.id < b.opened_at + b.id ? -1 : 1));

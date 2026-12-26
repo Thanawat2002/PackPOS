@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Toaster, toast } from 'sonner';
 import { Header } from '@/components/Header';
+import { HoursPage } from '@/components/HoursPage';
 import { LoginView } from '@/components/LoginView';
 import { OverviewPage } from '@/components/OverviewPage';
 import { SalesPage } from '@/components/SalesPage';
@@ -12,16 +13,18 @@ import { StorePickerView } from '@/components/StorePickerView';
 import {
   clearSession,
   createApi,
+  getActiveShop,
   getRole,
   getToken,
   getUserShops,
   getUsername,
   saveSession,
+  setActiveShopStorage,
   type ActiveStoreSelection,
 } from '@/lib/api';
 import type { MeResponse, PageId, Shop, ShopBrief, UserRole } from '@/types';
 
-const VALID_PAGES: PageId[] = ['overview', 'stock', 'sales', 'shifts', 'staff', 'shops'];
+const VALID_PAGES: PageId[] = ['overview', 'stock', 'sales', 'shifts', 'hours', 'staff', 'shops'];
 
 function pageFromHash(role: UserRole): PageId {
   const h = window.location.hash.slice(1) as PageId;
@@ -35,7 +38,9 @@ export default function App() {
   const [username, setUsername] = useState(() => getUsername());
   const [role, setRole] = useState<UserRole>(() => getRole());
   const [userShops, setUserShops] = useState<ShopBrief[]>(() => getUserShops());
-  const [activeShop, setActiveShop] = useState<ActiveStoreSelection>(null);
+  const [activeShop, setActiveShop] = useState<ActiveStoreSelection>(() =>
+    getToken() && getRole() === 'shop' ? getActiveShop() : null
+  );
   const [meLoaded, setMeLoaded] = useState(false);
   const [page, setPage] = useState<PageId>(() => pageFromHash(getRole()));
   const [shops, setShops] = useState<Shop[]>([]);
@@ -73,6 +78,9 @@ export default function App() {
     []
   );
 
+  // จำร้านที่เลือกไว้ refresh แล้วจะได้ไม่ต้องเลือกใหม่ (ล้างเมื่อออกจากระบบหรือกดสลับร้าน)
+  useEffect(() => setActiveShopStorage(activeShop), [activeShop]);
+
   const reloadShops = useCallback(async () => {
     const d = await api<{ ok: true; shops: Shop[] }>('/shops');
     setShops(d.shops);
@@ -105,8 +113,8 @@ export default function App() {
           setPage((p) => (p === 'shops' ? 'overview' : p));
           setActiveShop((cur) => {
             if (cur === 'ALL' && list.length > 1) return 'ALL';
-            if (cur && cur !== 'ALL' && list.some((s) => s.id === cur.id)) return cur;
-            return list.length === 1 ? list[0] : null;
+            const same = cur && cur !== 'ALL' && list.find((s) => s.id === cur.id);
+            return same || (list.length === 1 ? list[0] : null);
           });
         } else {
           setActiveShop(null);
@@ -234,6 +242,7 @@ export default function App() {
                 ensureShops={ensureShops}
               />
             )}
+            {page === 'hours' && <HoursPage api={api} shops={scopedShops} forcedShopId={forcedShopId} />}
             {page === 'staff' && role === 'shop' && (
               <StaffPage
                 api={api}

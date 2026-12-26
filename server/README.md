@@ -62,6 +62,7 @@ bunx wrangler d1 execute packpos --remote --file=db/migrations/011-shifts.sql
 bunx wrangler d1 execute packpos --remote --file=db/migrations/012-product-category-image-mixed-payment.sql
 bunx wrangler d1 execute packpos --remote --file=db/migrations/013-refund-shift-and-indexes.sql
 bunx wrangler d1 execute packpos --remote --file=db/migrations/014-shift-actual-transfer.sql
+bunx wrangler d1 execute packpos --remote --file=db/migrations/015-shift-time-edits.sql
 ```
 
 **`013` ต้องรันก่อน deploy Worker รุ่น 2.0.9 และ `014` ต้องรันก่อน deploy Worker รุ่นที่นับยอดตามรอบทำงาน** ไม่งั้น push/pull ของทุกร้านจะล้ม
