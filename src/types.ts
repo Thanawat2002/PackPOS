@@ -20,6 +20,16 @@ export interface Product {
   updated_at: string;
 }
 
+/** ช่องที่ไม่ส่งจะคงค่าเดิม */
+export interface ProductPatch {
+  id: string;
+  price?: number;
+  unit?: string;
+  min_qty?: number;
+  category?: string;
+  active?: boolean;
+}
+
 export interface SaveProductInput {
   id?: string;
   name: string;

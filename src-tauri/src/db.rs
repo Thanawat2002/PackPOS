@@ -245,6 +245,17 @@ pub struct SaveProductInput {
     pub image: Option<String>,
 }
 
+/// แก้สินค้าหลายตัวพร้อมกัน ช่องที่เป็น None คงค่าเดิม
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ProductPatch {
+    pub id: String,
+    pub price: Option<f64>,
+    pub unit: Option<String>,
+    pub min_qty: Option<i64>,
+    pub category: Option<String>,
+    pub active: Option<bool>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Movement {
     pub id: String,
@@ -883,6 +894,42 @@ impl Db {
             .map_err(|e| e.to_string())?;
         self.enqueue("products", &id)?;
         Ok(id)
+    }
+
+    /// แก้หลายตัวใน transaction เดียว ถ้าตัวใดผิดจะไม่เปลี่ยนเลยสักตัว
+    pub fn update_products(&self, patches: Vec<ProductPatch>) -> Result<(), String> {
+        self.assert_owner("แก้สินค้า")?;
+        self.tx(|| {
+            let updated_at = now_iso();
+            for p in &patches {
+                let price = p.price.map(r2);
+                if price.is_some_and(|v| !v.is_finite() || v < 0.0) {
+                    return Err("ราคาไม่ถูกต้อง".to_string());
+                }
+                if p.min_qty.is_some_and(|v| v < 0) {
+                    return Err("จุดแจ้งเตือนต้องไม่ติดลบ".to_string());
+                }
+                let unit = p.unit.as_deref().map(str::trim);
+                if unit == Some("") {
+                    return Err("กรุณาใส่หน่วย".to_string());
+                }
+                let changed = self
+                    .conn
+                    .execute(
+                        "UPDATE products SET price = COALESCE(?1, price), unit = COALESCE(?2, unit),
+                           min_qty = COALESCE(?3, min_qty), category = COALESCE(?4, category),
+                           active = COALESCE(?5, active), updated_at = ?6
+                         WHERE id = ?7 AND active >= 0",
+                        params![price, unit, p.min_qty, p.category.as_deref().map(str::trim), p.active, updated_at, p.id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                if changed == 0 {
+                    return Err("มีสินค้าที่ถูกลบไปแล้ว กรุณาเปิดหน้าต่างนี้ใหม่".to_string());
+                }
+                self.enqueue("products", &p.id)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn set_product_active(&self, id: &str, active: bool) -> Result<(), String> {
@@ -3866,6 +3913,7 @@ mod tests {
         let promptpay = HashMap::from([("promptpay_id".to_string(), "0800000000".to_string())]);
         assert!(db.save_product(product).is_err());
         assert!(db.set_product_active(&pid, false).is_err());
+        assert!(db.update_products(vec![ProductPatch { id: pid.clone(), price: Some(1.0), ..Default::default() }]).is_err());
         assert!(db.delete_product(&pid).is_err());
         assert!(db.add_movement(adjust).is_err());
         assert!(db.delete_movement(&mv.id).is_err());
@@ -4332,6 +4380,37 @@ mod tests {
         db.set_local("display_names", r#"{"staffa":"ตาล"}"#).unwrap();
         let find = |q: &str| db.list_sales(&SalesFilter { q: Some(q.into()), ..Default::default() }).unwrap().len();
         assert_eq!((find("ตาล"), find("staffa"), find("ไม่มี")), (1, 1, 0));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn bulk_update_changes_only_given_fields_and_is_all_or_nothing() {
+        let (db, path) = temp_db();
+        let a = add_test_product(&db, "A", 10.0, "น้ำ", 5);
+        let b = add_test_product(&db, "B", 20.0, "น้ำ", 5);
+        sync_all(&db);
+        let patch = |id: &str| ProductPatch { id: id.into(), ..Default::default() };
+        let get = |id: &str| db.list_products(true).unwrap().into_iter().find(|p| p.id == id).unwrap();
+
+        for bad in [
+            ProductPatch { price: Some(-1.0), ..patch(&b) },
+            ProductPatch { min_qty: Some(-1), ..patch(&b) },
+            ProductPatch { unit: Some(" ".into()), ..patch(&b) },
+            ProductPatch { price: Some(1.0), ..patch("missing") },
+        ] {
+            assert!(db.update_products(vec![ProductPatch { price: Some(99.0), ..patch(&a) }, bad]).is_err());
+        }
+        assert_eq!((get(&a).price, db.pending_count()), (10.0, 0));
+
+        db.update_products(vec![
+            ProductPatch { price: Some(15.5), ..patch(&a) },
+            ProductPatch { active: Some(false), category: Some("".into()), min_qty: Some(0), ..patch(&b) },
+        ])
+        .unwrap();
+        let (pa, pb) = (get(&a), get(&b));
+        assert_eq!((pa.price, pa.unit.as_str(), pa.category.as_str(), pa.min_qty, pa.active), (15.5, "ขวด", "น้ำ", 2, 1));
+        assert_eq!((pb.price, pb.category.as_str(), pb.min_qty, pb.active, pb.stock_qty), (20.0, "", 0, 0, 5));
+        assert_eq!(db.pending_count(), 2);
         cleanup(&path);
     }
 }

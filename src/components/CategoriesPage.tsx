@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { FolderOpen, ListChecks, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { FolderOpen, ListChecks, Pencil, Plus, Search, TableProperties, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
+import { BulkEditDialog } from '@/components/BulkEditDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -43,6 +44,7 @@ export function CategoriesPage({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [assignSearch, setAssignSearch] = useState('');
   const [assignFilter, setAssignFilter] = useState<AssignFilter>('all');
+  const [bulkEdit, setBulkEdit] = useState<{ category: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const counts = useMemo(() => {
@@ -186,7 +188,29 @@ export function CategoriesPage({
             สร้างหมวดหมู่และติ๊กเลือกสินค้าเข้าหมวด เพื่อให้เลือกขายหน้าร้านได้รวดเร็ว
           </p>
         </div>
+        {canDelete && (
+          <Button
+            variant="outline"
+            className="h-10 rounded-xl bg-white"
+            disabled={readOnly || busy || !products.length}
+            onClick={() => setBulkEdit({ category: null })}
+          >
+            <TableProperties className="h-4 w-4" />
+            แก้ไขสินค้าทุกหมวด
+          </Button>
+        )}
       </div>
+
+      {bulkEdit && (
+        <BulkEditDialog
+          category={bulkEdit.category}
+          products={products}
+          categories={categories}
+          readOnly={readOnly}
+          onClose={() => setBulkEdit(null)}
+          onSaved={onRefresh}
+        />
+      )}
 
       {/* Add Category Bar */}
       <Card className="rounded-2xl border-slate-200">
@@ -250,6 +274,17 @@ export function CategoriesPage({
                         <ListChecks className="h-3.5 w-3.5" />
                         เลือกสินค้า
                       </Button>
+                      {canDelete && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={readOnly || busy || !counts.get(cat)}
+                          onClick={() => setBulkEdit({ category: cat })}
+                        >
+                          <TableProperties className="h-3.5 w-3.5" />
+                          แก้ไขสินค้า
+                        </Button>
+                      )}
                       <Button
                         variant="outline"
                         size="sm"

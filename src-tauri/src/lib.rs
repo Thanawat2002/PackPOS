@@ -16,7 +16,7 @@ use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
 
 use db::{
     AddMovementInput, CloseShiftInput, CreateSaleInput, Db, Movement, MovementFilter,
-    OpenShiftInput, Product, RoundSummary, Sale, SalesFilter, SalesItemSummaryRow, SalesSummary,
+    OpenShiftInput, Product, ProductPatch, RoundSummary, Sale, SalesFilter, SalesItemSummaryRow, SalesSummary,
     SaveProductInput, Shift,
 };
 use license::LicenseStatus;
@@ -118,6 +118,21 @@ fn save_product(
     };
     spawn_kick_sync(&state, app);
     Ok(id)
+}
+
+#[tauri::command(async)]
+fn update_products(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    patches: Vec<ProductPatch>,
+) -> Result<(), String> {
+    {
+        let guard = state.db.lock().map_err(|_| "DB lock error")?;
+        license::assert_writable(&guard)?;
+        guard.update_products(patches)?;
+    }
+    spawn_kick_sync(&state, app);
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -776,6 +791,7 @@ pub fn run() {
             product_images,
             save_product,
             set_product_active,
+            update_products,
             delete_product,
             add_movement,
             delete_movement,

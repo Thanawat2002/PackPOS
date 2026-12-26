@@ -8,6 +8,7 @@ import type {
   LicenseStatus,
   Movement,
   Product,
+  ProductPatch,
   Sale,
   SalesSummary,
   SaveProductInput,
@@ -65,6 +66,7 @@ export const api = {
   listStaff: () => invoke<string[]>('list_staff'),
   saveStaff: (names: string[]) => invoke<string[]>('save_staff', { names }),
 
+  updateProducts: (patches: ProductPatch[]) => invoke<void>('update_products', { patches }),
   listCategories: () => invoke<string[]>('list_categories'),
   saveCategories: (names: string[]) => invoke<string[]>('save_categories', { names }),
   renameCategory: (oldName: string, newName: string) =>
