@@ -22,6 +22,11 @@ export const int = (n: number | string | null | undefined): string =>
 export const bkkDay = (d: Date = new Date()): string =>
   d.toLocaleDateString('sv-SE', { timeZone: 'Asia/Bangkok' });
 
+export const bkkNow = (): string => new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Bangkok' });
+
+export const ROUND_DAY_HINT =
+  'นับยอดตามวันที่เริ่มรอบทำงาน บิลหลังเที่ยงคืนของรอบเดิมอยู่ในวันก่อนหน้า';
+
 export const addDays = (day: string, n: number): string => {
   const d = new Date(day + 'T00:00:00Z');
   d.setUTCDate(d.getUTCDate() + n);

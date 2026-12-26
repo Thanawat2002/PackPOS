@@ -14,7 +14,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { addDays, bkkDay, int, money } from '@/lib/format';
+import { addDays, bkkDay, int, money, ROUND_DAY_HINT } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { ApiFn, Sale, SaleItem, Shop } from '@/types';
 
@@ -143,6 +143,7 @@ export function SalesPage({ api, shops, forcedShopId, ensureShops }: SalesPagePr
       <div className="text-sm text-muted-foreground">
         {int(list.length)} บิล · ยอดชำระแล้ว <b className="text-emerald-700">{money(paidTotal)} บาท</b>
         {truncated ? ' · แสดง 1,000 บิลล่าสุด ให้เลือกช่วงวันที่ให้แคบลง' : ''}
+        <div className="text-xs">{ROUND_DAY_HINT}</div>
       </div>
 
       {/* Mobile Receipt Cards (< md) */}
