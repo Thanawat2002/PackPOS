@@ -1,6 +1,7 @@
 import { LayoutGrid, LogOut, Package, Store } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { nameOf } from '@/lib/names';
 import type { ShopBrief } from '@/types';
 
 interface StorePickerViewProps {
@@ -20,7 +21,7 @@ export function StorePickerView({ username, shops, onSelect, onLogout }: StorePi
             เลือกร้านค้า
           </CardTitle>
           <CardDescription>
-            เข้าสู่ระบบในชื่อ <b>{username}</b> — เลือกดูภาพรวมทุกร้าน หรือเลือกเฉพาะร้านที่ต้องการ
+            เข้าสู่ระบบในชื่อ <b>{nameOf(username)}</b> — เลือกดูภาพรวมทุกร้าน หรือเลือกเฉพาะร้านที่ต้องการ
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-2.5">

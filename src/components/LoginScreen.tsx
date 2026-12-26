@@ -6,6 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { api } from '@/lib/api';
+import { loadRemembered, saveRemembered } from '@/lib/remember';
 import type { ShopInfo } from '@/types';
 
 interface LoginScreenProps {
@@ -16,12 +17,20 @@ interface LoginScreenProps {
 }
 
 export function LoginScreen({ version, onConnected, relogin }: LoginScreenProps) {
-  const [username, setUsername] = useState(relogin?.username ?? '');
+  const [saved] = useState(loadRemembered);
+  const [username, setUsername] = useState(relogin ? relogin.username : saved.username);
+  const [remember, setRemember] = useState(saved.remember);
   const [password, setPassword] = useState('');
   const [shops, setShops] = useState<ShopInfo[] | null>(null);
   const [shopCode, setShopCode] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  async function connect(code: string) {
+    await api.syncConnect({ username: username.trim(), password, shop_code: code });
+    if (!relogin) saveRemembered(username, remember);
+    onConnected();
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -40,32 +49,17 @@ export function LoginScreen({ version, onConnected, relogin }: LoginScreenProps)
             setError(`บัญชีนี้ไม่มีสิทธิ์ในสาขา ${relogin.shop.name} (${relogin.shop.code})`);
             return;
           }
-          await api.syncConnect({
-            username: username.trim(),
-            password,
-            shop_code: relogin.shop.code,
-          });
-          onConnected();
+          await connect(relogin.shop.code);
           return;
         }
         if (list.length === 1) {
-          await api.syncConnect({
-            username: username.trim(),
-            password,
-            shop_code: list[0].code,
-          });
-          onConnected();
+          await connect(list[0].code);
           return;
         }
         setShops(list);
         setShopCode(list[0].code);
       } else {
-        await api.syncConnect({
-          username: username.trim(),
-          password,
-          shop_code: shopCode,
-        });
-        onConnected();
+        await connect(shopCode);
       }
     } catch (err) {
       setError(String(err));
@@ -128,9 +122,21 @@ export function LoginScreen({ version, onConnected, relogin }: LoginScreenProps)
                 onChange={(e) => setPassword(e.target.value)}
                 disabled={Boolean(shops)}
                 autoComplete="current-password"
+                autoFocus={Boolean(username)}
                 required
               />
             </label>
+            {!relogin && !shops && (
+              <label className="flex w-fit cursor-pointer items-center gap-2 text-sm text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={remember}
+                  onChange={(e) => setRemember(e.target.checked)}
+                  className="h-4 w-4 accent-emerald-600"
+                />
+                จำชื่อผู้ใช้
+              </label>
+            )}
             {shops && (
               <label className="grid gap-1 text-xs font-medium text-slate-600">
                 เลือกสาขา

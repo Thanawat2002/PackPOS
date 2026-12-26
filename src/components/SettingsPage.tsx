@@ -19,8 +19,9 @@ import { Select } from '@/components/ui/select';
 import { api } from '@/lib/api';
 import { mergeEdits } from '@/lib/form';
 import { PLAN_TH } from '@/lib/format';
+import { nameOf } from '@/lib/names';
 import { buildReceipt } from '@/lib/slip';
-import type { LicenseStatus, SettingsMap, Shift, VatMode } from '@/types';
+import type { AutoBackupStatus, LicenseStatus, SettingsMap, Shift, VatMode } from '@/types';
 
 interface SettingsPageProps {
   settings: SettingsMap;
@@ -65,6 +66,7 @@ export function SettingsPage({
   const [staffText, setStaffText] = useState(staffList.join('\n'));
   const [licCode, setLicCode] = useState('');
   const [busy, setBusy] = useState(false);
+  const [autoBackup, setAutoBackup] = useState<AutoBackupStatus | null>(null);
 
   // sync โหลดค่าใหม่ได้ระหว่างที่ผู้ใช้กำลังพิมพ์ จึงต้องไม่ทับช่องที่แก้ค้างไว้
   const baseForm = useRef(settings);
@@ -84,6 +86,7 @@ export function SettingsPage({
 
   useEffect(() => {
     api.listPrinters().then(setPrinters).catch(() => {});
+    api.autoBackupStatus().then(setAutoBackup).catch(() => {});
   }, []);
 
   function handleImageUpload(key: 'logo' | 'qr_image', e: ChangeEvent<HTMLInputElement>) {
@@ -504,7 +507,7 @@ export function SettingsPage({
           {username && (
             <CardDescription className="flex flex-wrap items-center gap-2 pt-0.5">
               <span>
-                บัญชีที่เข้าสู่ระบบปัจจุบัน: <b className="text-foreground">{username}</b>
+                บัญชีที่เข้าสู่ระบบปัจจุบัน: <b className="text-foreground">{nameOf(username)}</b>
               </span>
               <Badge variant={isStaff ? 'off' : 'warn'}>{roleLabel}</Badge>
               {activeShift && (
@@ -542,6 +545,19 @@ export function SettingsPage({
             <LogOut className="h-4 w-4" />
             ออกจากระบบ
           </Button>
+          {autoBackup && (
+            <div className="w-full text-xs text-muted-foreground">
+              {autoBackup.error ? (
+                <span className="text-red-700">{autoBackup.error}</span>
+              ) : (
+                <>
+                  สำรองอัตโนมัติทุกวัน เก็บย้อนหลัง 7 ไฟล์ · ล่าสุด{' '}
+                  {autoBackup.latest ? fmtDt(autoBackup.latest) : 'ยังไม่มี'}
+                </>
+              )}
+              <div className="break-all">{autoBackup.dir}</div>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

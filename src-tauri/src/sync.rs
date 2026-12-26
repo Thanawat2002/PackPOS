@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,6 +29,8 @@ pub struct SyncStatus {
     pub last_sync: String,
     pub error: String,
     pub username: String,
+    /// username → ชื่อที่แสดง ของคนในสาขานี้
+    pub names: HashMap<String, String>,
     pub account_role: String,
     /// server ไม่รับกุญแจของเครื่องนี้แล้ว ต้อง login ใหม่ (ข้อมูลและบิลที่รอส่งยังอยู่)
     pub auth_required: bool,
@@ -130,6 +133,7 @@ pub fn build_status(db: &Db, state: &str, error: &str, changed: bool) -> SyncSta
         last_sync: cfg.last_sync,
         error: error.to_string(),
         username: cfg.logged_in_user,
+        names: db.display_names(),
         account_role: cfg.account_role,
         auth_required: db.get_local("auth_required", "") == "1",
         shop: if cfg.shop_id.is_empty() {
@@ -418,6 +422,10 @@ async fn pull_all(db: &Arc<Mutex<Db>>, cfg: &SyncConfig) -> Result<bool, (ErrKin
             if let Some(lic) = res.get("license") {
                 license::save_license(&guard, lic);
             }
+            // server รุ่นเก่าไม่ส่งมา ให้คงชื่อเดิมไว้
+            if let Some(names) = res.get("names").filter(|v| v.is_object()) {
+                let _ = guard.set_local("display_names", &names.to_string());
+            }
             // ข้อมูลกับ cursor ต้องบันทึกพร้อมกัน ไม่งั้นแถวที่ยังไม่ได้เขียนจะถูกข้ามไปถาวร
             let applied = guard
                 .tx(|| {
@@ -454,6 +462,7 @@ pub async fn sync_now(db: &Arc<Mutex<Db>>, app: &AppHandle) -> SyncStatus {
                     last_sync: "".into(),
                     error: "DB lock error".into(),
                     username: "".into(),
+                    names: HashMap::new(),
                     account_role: "".into(),
                     auth_required: false,
                     shop: None,

@@ -99,6 +99,18 @@ CREATE TABLE IF NOT EXISTS shifts (
 CREATE INDEX IF NOT EXISTS idx_shifts_seq ON shifts(shop_id, seq);
 CREATE INDEX IF NOT EXISTS idx_shifts_opened ON shifts(shop_id, opened_at);
 
+-- เวลาเข้า-ออกงานที่เจ้าของแก้ ใช้คิดชั่วโมงพนักงานเท่านั้น (เวลาจริงอยู่ใน shifts)
+CREATE TABLE IF NOT EXISTS shift_time_edits (
+  shift_id TEXT PRIMARY KEY,
+  shop_id TEXT NOT NULL,
+  opened_at TEXT NOT NULL,
+  closed_at TEXT NOT NULL,          -- เท่ากับ opened_at = ไม่นับกะนี้
+  reason TEXT NOT NULL,
+  edited_by TEXT NOT NULL,
+  edited_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_shift_time_edits_shop ON shift_time_edits(shop_id);
+
 CREATE TABLE IF NOT EXISTS sale_items (
   id TEXT PRIMARY KEY,
   shop_id TEXT NOT NULL,
@@ -115,6 +127,18 @@ CREATE TABLE IF NOT EXISTS sale_items (
 );
 CREATE INDEX IF NOT EXISTS idx_sale_items_seq ON sale_items(shop_id, seq);
 CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id);
+
+-- ต้นทุนต่อหน่วย มีผลตั้งแต่ effective_from (เจ้าของเห็นบนเว็บเท่านั้น ไม่ sync ลงเครื่อง)
+CREATE TABLE IF NOT EXISTS product_costs (
+  product_id TEXT NOT NULL,
+  effective_from TEXT NOT NULL,     -- YYYY-MM-DD
+  shop_id TEXT NOT NULL,
+  cost REAL NOT NULL,
+  edited_by TEXT NOT NULL,
+  edited_at TEXT NOT NULL,
+  PRIMARY KEY (product_id, effective_from)
+);
+CREATE INDEX IF NOT EXISTS idx_product_costs_shop ON product_costs(shop_id);
 
 CREATE TABLE IF NOT EXISTS movements (
   id TEXT PRIMARY KEY,
@@ -139,6 +163,7 @@ CREATE TABLE IF NOT EXISTS admin_users (
   username TEXT PRIMARY KEY,
   pass_hash TEXT NOT NULL,          -- pbkdf2$<iter>$<salt hex>$<hash hex>
   shop_id TEXT,                     -- ว่าง = แอดมินระบบ, มีค่า = บัญชีลูกค้า/พนักงาน (ใช้ร่วมกับ user_shops)
+  display_name TEXT NOT NULL DEFAULT '', -- ชื่อที่แสดง (ว่าง = ใช้ username)
   parent_username TEXT NOT NULL DEFAULT '', -- ว่าง = แอดมินหรือเจ้าของร้าน, มีค่า = พนักงานที่สร้างโดยเจ้าของร้านนั้น
   allow_branch_switch INTEGER NOT NULL DEFAULT 0, -- 0 = ล็อกเครื่องผูกสาขาเดียว, 1 = อนุญาตให้สลับสาขาบนเครื่องเดิมได้
   failed_count INTEGER NOT NULL DEFAULT 0,

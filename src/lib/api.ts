@@ -3,10 +3,12 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { confirm } from '@tauri-apps/plugin-dialog';
 import { createImageLoader } from '@/lib/images';
 import type {
+  AutoBackupStatus,
   DailyReportData,
   LicenseStatus,
   Movement,
   Product,
+  ProductPatch,
   Sale,
   SalesSummary,
   SaveProductInput,
@@ -64,6 +66,7 @@ export const api = {
   listStaff: () => invoke<string[]>('list_staff'),
   saveStaff: (names: string[]) => invoke<string[]>('save_staff', { names }),
 
+  updateProducts: (patches: ProductPatch[]) => invoke<void>('update_products', { patches }),
   listCategories: () => invoke<string[]>('list_categories'),
   saveCategories: (names: string[]) => invoke<string[]>('save_categories', { names }),
   renameCategory: (oldName: string, newName: string) =>
@@ -128,5 +131,6 @@ export const api = {
     return invoke<string | null>('db_backup', { defaultName: `packpos-backup-${stamp}.db` });
   },
 
+  autoBackupStatus: () => invoke<AutoBackupStatus>('auto_backup_status'),
   restoreDb: () => invoke<string | null>('db_restore'),
 };

@@ -6,6 +6,8 @@
 // สิทธิ์: Authorization: Bearer <token ของร้าน>  → เห็น/เขียนได้เฉพาะข้อมูลร้านตัวเอง
 //         Bearer <session token จาก /api/admin/login> หรือ <ADMIN_TOKEN> → หน้าเจ้าของ (/api/admin/*)
 
+import { MAX_SHIFT_SECONDS, secondsBetween, staffHours } from './hours.js';
+import { buildProfit, profitRowsSql } from './profit.js';
 import { assignRounds, BILL_DAY_SQL, ROUND_JOIN_SQL, roundMapJson } from './rounds.js';
 
 // ต้องตรงกับ COLUMNS / SYNC_TABLES ฝั่งโปรแกรม (db.js)
@@ -312,14 +314,19 @@ async function pull(req, env, shop) {
     const args = t.scoped ? [shop.id, since] : [since];
     return env.DB.prepare(`SELECT ${t.cols.join(', ')}, seq FROM ${n} WHERE ${where} ORDER BY seq LIMIT ${PULL_LIMIT}`).bind(...args);
   });
+  stmts.push(env.DB.prepare(
+    `SELECT username, display_name FROM admin_users WHERE display_name != ''
+     AND username IN (SELECT username FROM user_shops WHERE shop_id = ?)`
+  ).bind(shop.id));
   const results = await env.DB.batch(stmts);
+  const names = namesObject(results.at(-1).results);
   Object.keys(TABLES).forEach((n, i) => {
     const rows = results[i].results || [];
     next[n] = rows.length ? rows[rows.length - 1].seq : Number(cursors[n]) || 0;
     if (rows.length === PULL_LIMIT) more = true;
     changes[n] = rows.map(({ seq, ...r }) => r);
   });
-  return json({ ok: true, changes, cursors: next, more, username: shop.device_user || '', account_role: shop.device_role || '', license: licensePayload(shop) });
+  return json({ ok: true, changes, cursors: next, more, names, username: shop.device_user || '', account_role: shop.device_role || '', license: licensePayload(shop) });
 }
 
 async function redeemLicense(req, env, shop) {
@@ -834,6 +841,31 @@ async function adminDeleteAccount(env, username) {
   return json({ ok: true });
 }
 
+// ---------- ชื่อที่แสดง (ประวัติเก็บ username เสมอ แปลงเป็นชื่อตอนแสดงผล) ----------
+const namesObject = (rows) => Object.fromEntries((rows || []).map((r) => [r.username, r.display_name]));
+
+async function visibleNames(env, who) {
+  const stmt = who.role === 'admin'
+    ? env.DB.prepare("SELECT username, display_name FROM admin_users WHERE display_name != ''")
+    : env.DB.prepare("SELECT username, display_name FROM admin_users WHERE display_name != '' AND (username = ?1 OR parent_username = ?1)").bind(who.username);
+  return namesObject((await stmt.all()).results);
+}
+
+// คืนชื่อที่จัดช่องว่างแล้ว หรือ null ถ้ายาวเกิน
+function cleanDisplayName(value) {
+  const name = String(value ?? '').replace(/[\s\p{Cc}]+/gu, ' ').trim();
+  return [...name].length > 40 ? null : name;
+}
+
+async function setDisplayName(req, env, username) {
+  const body = await req.json().catch(() => ({}));
+  const name = cleanDisplayName(body?.display_name);
+  if (name === null) return fail(400, 'ชื่อที่แสดงยาวได้ไม่เกิน 40 ตัว');
+  await env.DB.prepare('UPDATE admin_users SET display_name = ?, updated_at = ? WHERE username = ?')
+    .bind(name, new Date().toISOString(), username).run();
+  return json({ ok: true, username, display_name: name });
+}
+
 // ---------- บัญชีพนักงาน (สร้างและจัดการโดยบัญชีลูกค้าเจ้าของร้าน) ----------
 async function ownedStaffAccount(env, who, username) {
   if (who.role === 'admin') {
@@ -847,11 +879,11 @@ async function ownedStaffAccount(env, who, username) {
 async function listStaffAccounts(env, who) {
   const usersStmt = who.role === 'admin'
     ? env.DB.prepare(
-        `SELECT username, shop_id, parent_username, created_at, locked_until
+        `SELECT username, display_name, shop_id, parent_username, created_at, locked_until
          FROM admin_users WHERE parent_username != '' ORDER BY parent_username, username`
       )
     : env.DB.prepare(
-        `SELECT username, shop_id, parent_username, created_at, locked_until
+        `SELECT username, display_name, shop_id, parent_username, created_at, locked_until
          FROM admin_users WHERE parent_username = ? ORDER BY username`
       ).bind(who.username);
   const [usersRes, linksRes] = await env.DB.batch([
@@ -873,6 +905,7 @@ async function listStaffAccounts(env, who) {
     );
     return {
       username: u.username,
+      display_name: u.display_name,
       parent_username: u.parent_username,
       shop_code: shops[0]?.code || '',
       shop_name: shops[0]?.name || '',
@@ -894,11 +927,13 @@ async function createStaffAccount(req, env, who) {
   }
   const acc = await validateAccount(env, body);
   if (acc instanceof Response) return acc;
+  const displayName = cleanDisplayName(body.display_name);
+  if (displayName === null) return fail(400, 'ชื่อที่แสดงยาวได้ไม่เกิน 40 ตัว');
   const now = new Date().toISOString();
   await env.DB.batch([
     env.DB.prepare(
-      'INSERT INTO admin_users (username, pass_hash, shop_id, parent_username, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
-    ).bind(acc.username, await hashPassword(acc.password), shops[0].id, who.username, now, now),
+      'INSERT INTO admin_users (username, pass_hash, shop_id, parent_username, display_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).bind(acc.username, await hashPassword(acc.password), shops[0].id, who.username, displayName, now, now),
     ...shops.map((s) =>
       env.DB.prepare('INSERT OR IGNORE INTO user_shops (username, shop_id, created_at) VALUES (?, ?, ?)')
         .bind(acc.username, s.id, now)
@@ -961,8 +996,10 @@ async function adminDeleteShop(env, code) {
     env.DB.prepare('DELETE FROM sale_items WHERE shop_id = ?').bind(shop.id),
     env.DB.prepare('DELETE FROM sales WHERE shop_id = ?').bind(shop.id),
     env.DB.prepare('DELETE FROM shifts WHERE shop_id = ?').bind(shop.id),
+    env.DB.prepare('DELETE FROM shift_time_edits WHERE shop_id = ?').bind(shop.id),
     env.DB.prepare('DELETE FROM movements WHERE shop_id = ?').bind(shop.id),
     env.DB.prepare('DELETE FROM products WHERE shop_id = ?').bind(shop.id),
+    env.DB.prepare('DELETE FROM product_costs WHERE shop_id = ?').bind(shop.id),
     env.DB.prepare('DELETE FROM shop_settings WHERE shop_id = ?').bind(shop.id),
     env.DB.prepare('DELETE FROM devices WHERE shop_id = ?').bind(shop.id),
     env.DB.prepare('DELETE FROM user_shops WHERE shop_id = ?').bind(shop.id),
@@ -1131,6 +1168,60 @@ async function adminStock(env, url, who) {
   return json({ ok: true, products: products.results, stock: stock.results });
 }
 
+// ต้นทุนส่งให้หน้าเว็บเจ้าของเท่านั้น ห้ามเพิ่มใน TABLES เพราะจะ sync ไปเครื่องพนักงาน
+async function adminProfit(env, url, who) {
+  const { from, to } = range(url);
+  const scopeIds = resolveScopeIds(who, url.searchParams.get('shop'));
+  const sf = inClause('s.shop_id', scopeIds);
+  const sfCost = inClause('shop_id', scopeIds);
+  const map = roundMapJson((await loadRounds(env, scopeIds)).rounds, addDays(from, -1), addDays(to, 1));
+  const [rows, costs] = await env.DB.batch([
+    env.DB.prepare(profitRowsSql(BILL_RANGE_SQL + sf.sql)).bind(map, ...billRangeArgs(from, to), ...sf.args),
+    env.DB.prepare(`SELECT product_id, effective_from, cost FROM product_costs WHERE 1 = 1${sfCost.sql}`).bind(...sfCost.args),
+  ]);
+  return json({ ok: true, from, to, ...buildProfit(rows.results, costs.results) });
+}
+
+async function adminListCosts(env, url, who) {
+  const sf = inClause('shop_id', resolveScopeIds(who, url.searchParams.get('shop')));
+  const [products, costs] = await env.DB.batch([
+    env.DB.prepare(`SELECT id, shop_id, name, size, unit, price, min_qty, active, sort_order FROM products WHERE active >= 0${sf.sql}`).bind(...sf.args),
+    env.DB.prepare(`SELECT product_id, effective_from, cost, edited_by FROM product_costs WHERE 1 = 1${sf.sql} ORDER BY effective_from DESC`).bind(...sf.args),
+  ]);
+  return json({ ok: true, products: products.results, costs: costs.results });
+}
+
+async function adminSaveCosts(req, env, who) {
+  const body = await req.json().catch(() => ({}));
+  const from = String(body?.effective_from || '');
+  const items = Array.isArray(body?.items) ? body.items : [];
+  if (!validLocalTime(`${from} 00:00:00`)) return fail(400, 'วันที่เริ่มใช้ไม่ถูกต้อง');
+  if (!items.length || items.length > 1000) return fail(400, 'ใส่ต้นทุนได้ครั้งละ 1–1,000 รายการ');
+  if (items.some((i) => typeof i?.cost !== 'number' || !(i.cost >= 0 && i.cost <= 10_000_000))) return fail(400, 'ต้นทุนต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป');
+  const ids = [...new Set(items.map((i) => String(i.product_id || '')))];
+  if (ids.length !== items.length) return fail(400, 'มีสินค้าซ้ำในรายการ');
+  const { results: found } = await env.DB.prepare('SELECT id, shop_id FROM products WHERE active >= 0 AND id IN (SELECT value FROM json_each(?))')
+    .bind(JSON.stringify(ids)).all();
+  if (found.length !== ids.length || (who.allowedShopIds && found.some((p) => !who.allowedShopIds.has(p.shop_id)))) {
+    return fail(403, 'มีสินค้าที่ไม่พบหรือไม่มีสิทธิ์แก้ต้นทุน');
+  }
+  await env.DB.prepare(
+    `INSERT INTO product_costs (product_id, effective_from, shop_id, cost, edited_by, edited_at)
+     SELECT p.id, ?, p.shop_id, json_extract(j.value, '$.cost'), ?, ?
+     FROM json_each(?) j JOIN products p ON p.id = json_extract(j.value, '$.product_id') WHERE true
+     ON CONFLICT(product_id, effective_from) DO UPDATE SET cost = excluded.cost, edited_by = excluded.edited_by, edited_at = excluded.edited_at`
+  ).bind(from, who.username || 'admin', new Date().toISOString(), JSON.stringify(items)).run();
+  return json({ ok: true, saved: items.length });
+}
+
+async function adminDeleteCost(env, productId, from, who) {
+  const c = await env.DB.prepare('SELECT shop_id FROM product_costs WHERE product_id = ? AND effective_from = ?').bind(productId, from).first();
+  if (!c) return fail(404, 'ไม่พบต้นทุนนี้');
+  if (who.allowedShopIds && !who.allowedShopIds.has(c.shop_id)) return fail(403, 'ไม่มีสิทธิ์ลบต้นทุนนี้');
+  await env.DB.prepare('DELETE FROM product_costs WHERE product_id = ? AND effective_from = ?').bind(productId, from).run();
+  return json({ ok: true });
+}
+
 async function adminDeleteProduct(env, id, who) {
   const prod = await env.DB.prepare('SELECT id, shop_id, name FROM products WHERE id = ?').bind(id).first();
   if (!prod) return fail(404, 'ไม่พบสินค้านี้');
@@ -1256,6 +1347,11 @@ async function adminShifts(env, url, who) {
   const status = (url.searchParams.get('status') || '').toUpperCase();
   const staffQ = (url.searchParams.get('staff') || '').trim().toLowerCase();
   const { rows, rounds } = await loadRounds(env, scopeIds);
+  const names = staffQ ? await visibleNames(env, who) : {};
+  const matchStaff = (staff) => {
+    const u = String(staff).trim().toLowerCase();
+    return u.includes(staffQ) || (names[u] || '').toLowerCase().includes(staffQ);
+  };
 
   // กรองทั้งรอบพร้อมกัน ไม่ให้ได้มาแค่บางกะของรอบ
   const groups = new Map();
@@ -1269,7 +1365,7 @@ async function adminShifts(env, url, who) {
   let picked = [...groups.values()]
     .filter((g) => g.open || (g.day >= from && g.day <= to))
     .filter((g) => !['OPEN', 'CLOSED'].includes(status) || g.open === (status === 'OPEN'))
-    .filter((g) => String(g.staff).toLowerCase().includes(staffQ))
+    .filter((g) => matchStaff(g.staff))
     .sort((a, b) => b.open - a.open || (a.start < b.start ? 1 : -1));
   if (url.searchParams.get('role') === 'staff') picked = await onlyStaffRounds(env, picked);
   const ids = [];
@@ -1338,6 +1434,76 @@ async function adminShifts(env, url, who) {
   return json({ ok: true, shifts, truncated });
 }
 
+// ---------- ชั่วโมงพนักงานรายเดือน ----------
+async function adminHours(env, url, who) {
+  const month = url.searchParams.get('month') || '';
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return fail(400, 'เดือนไม่ถูกต้อง');
+  const scopeIds = resolveScopeIds(who, url.searchParams.get('shop'));
+  const sf = inClause('shop_id', scopeIds);
+  const sfShop = inClause('id', scopeIds);
+  const [shifts, edits, shops] = await env.DB.batch([
+    env.DB.prepare(`SELECT id, shop_id, device_no, staff, opened_at, closed_at FROM shifts WHERE 1 = 1${sf.sql}`).bind(...sf.args),
+    env.DB.prepare(`SELECT * FROM shift_time_edits WHERE 1 = 1${sf.sql}`).bind(...sf.args),
+    env.DB.prepare(`SELECT id, code, name FROM shops WHERE 1 = 1${sfShop.sql}`).bind(...sfShop.args),
+  ]);
+  let staff = staffHours(shifts.results, new Map(edits.results.map((e) => [e.shift_id, e])), month, shopLocalNow());
+  if (url.searchParams.get('role') === 'staff') {
+    const keep = new Set((await onlyStaffRounds(env, staff.map((p) => ({ staff: p.staff, ids: p.shifts.map((s) => s.id) })))).map((g) => g.staff));
+    staff = staff.filter((p) => keep.has(p.staff));
+  }
+  // บิลสุดท้ายช่วยให้เจ้าของเดาเวลาเลิกงานจริงของกะที่ลืมปิดได้
+  const { results: bills } = await env.DB.prepare(
+    `SELECT shift_id, COUNT(*) AS bills, MAX(created_at) AS last_bill_at FROM sales
+     WHERE shift_id IN (SELECT value FROM json_each(?)) GROUP BY shift_id`
+  ).bind(JSON.stringify(staff.flatMap((p) => p.shifts.map((s) => s.id)))).all();
+  const billOf = new Map(bills.map((b) => [b.shift_id, b]));
+  const shopOf = new Map(shops.results.map((s) => [s.id, s]));
+  for (const p of staff) {
+    p.shifts = p.shifts.map((s) => ({
+      ...s,
+      shop_code: shopOf.get(s.shop_id)?.code || '',
+      shop_name: shopOf.get(s.shop_id)?.name || '',
+      bills: billOf.get(s.id)?.bills || 0,
+      last_bill_at: billOf.get(s.id)?.last_bill_at || null,
+    }));
+  }
+  return json({ ok: true, month, staff });
+}
+
+const MAX_EDIT_SECONDS = 24 * 3600;
+function validLocalTime(s) {
+  if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) return false;
+  const t = new Date(`${s.replace(' ', 'T')}Z`);
+  return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 19).replace('T', ' ') === s; // กันวันที่ไม่มีจริง เช่น 31 ก.พ.
+}
+
+async function adminEditShiftTime(req, env, id, who) {
+  const sh = await env.DB.prepare('SELECT shop_id, opened_at, closed_at FROM shifts WHERE id = ?').bind(id).first();
+  if (!sh) return fail(404, 'ไม่พบกะนี้');
+  if (who.allowedShopIds && !who.allowedShopIds.has(sh.shop_id)) return fail(403, 'ไม่มีสิทธิ์แก้กะนี้');
+  if (req.method === 'DELETE') {
+    await env.DB.prepare('DELETE FROM shift_time_edits WHERE shift_id = ?').bind(id).run();
+    return json({ ok: true });
+  }
+  const body = await req.json().catch(() => ({}));
+  const opened = String(body?.opened_at || '');
+  const closed = String(body?.closed_at || '');
+  const reason = String(body?.reason || '').trim().slice(0, 200);
+  const now = shopLocalNow();
+  if (!sh.closed_at && secondsBetween(sh.opened_at, now) <= MAX_SHIFT_SECONDS) return fail(409, 'กะนี้กำลังทำงานอยู่ แก้ได้หลังปิดกะ');
+  if (!validLocalTime(opened) || !validLocalTime(closed)) return fail(400, 'เวลาไม่ถูกต้อง');
+  if (closed < opened) return fail(400, 'เวลาออกต้องไม่ก่อนเวลาเข้า');
+  if (closed > now) return fail(400, 'เวลาออกต้องไม่เกินเวลาปัจจุบัน');
+  if (secondsBetween(opened, closed) > MAX_EDIT_SECONDS) return fail(400, 'กะหนึ่งยาวได้ไม่เกิน 24 ชั่วโมง');
+  if (!reason) return fail(400, 'กรอกเหตุผลที่แก้เวลา');
+  await env.DB.prepare(
+    `INSERT INTO shift_time_edits (shift_id, shop_id, opened_at, closed_at, reason, edited_by, edited_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(shift_id) DO UPDATE SET opened_at = excluded.opened_at, closed_at = excluded.closed_at,
+       reason = excluded.reason, edited_by = excluded.edited_by, edited_at = excluded.edited_at`
+  ).bind(id, sh.shop_id, opened, closed, reason, who.username || 'admin', new Date().toISOString()).run();
+  return json({ ok: true });
+}
+
 async function adminShiftSales(env, shiftId, who) {
   const sh = await env.DB.prepare('SELECT id, shop_id, opened_at, closed_at FROM shifts WHERE id = ?').bind(shiftId).first();
   if (!sh) return fail(404, 'ไม่พบข้อมูลรอบการทำงานนี้');
@@ -1384,11 +1550,21 @@ async function route(req, env) {
         const who = await authAdmin(req, env);
         if (!who) return fail(401, 'กรุณาเข้าสู่ระบบใหม่');
         if (path === '/api/admin/me') return json({ ok: true, username: who.username, role: who.role, shop_id: who.shop_id, shop: who.shop, shops: who.shops || [] });
+        if (path === '/api/admin/names' && req.method === 'GET') return json({ ok: true, names: await visibleNames(env, who) });
+        if (path === '/api/admin/me/name' && req.method === 'POST') {
+          if (!who.username) return fail(400, 'ต้อง login ด้วย username ก่อน');
+          return setDisplayName(req, env, who.username);
+        }
         if (path === '/api/admin/logout' && req.method === 'POST') return adminLogout(env, who);
         if (path === '/api/admin/password' && req.method === 'POST') return adminChangePassword(req, env, who);
         if (path === '/api/admin/shops' && req.method === 'GET') return adminListShops(env, who);
         if (req.method === 'GET' && path === '/api/admin/summary') return adminSummary(env, url, who);
         if (req.method === 'GET' && path === '/api/admin/stock') return adminStock(env, url, who);
+        if (req.method === 'GET' && path === '/api/admin/profit') return adminProfit(env, url, who);
+        if (req.method === 'GET' && path === '/api/admin/costs') return adminListCosts(env, url, who);
+        if (req.method === 'POST' && path === '/api/admin/costs') return adminSaveCosts(req, env, who);
+        const dc = path.match(/^\/api\/admin\/costs\/([A-Za-z0-9-]+)\/(\d{4}-\d{2}-\d{2})$/);
+        if (dc && req.method === 'DELETE') return adminDeleteCost(env, dc[1], dc[2], who);
         const dp = path.match(/^\/api\/admin\/products\/([A-Za-z0-9-]+)$/);
         if (dp && req.method === 'DELETE') return adminDeleteProduct(env, dp[1], who);
         if (req.method === 'GET' && path === '/api/admin/movements') return adminListMovements(env, url, who);
@@ -1400,11 +1576,18 @@ async function route(req, env) {
         if (req.method === 'GET' && path === '/api/admin/shifts') return adminShifts(env, url, who);
         const shs = path.match(/^\/api\/admin\/shifts\/([A-Za-z0-9-]+)\/sales$/);
         if (shs && req.method === 'GET') return adminShiftSales(env, shs[1], who);
+        if (req.method === 'GET' && path === '/api/admin/hours') return adminHours(env, url, who);
+        const sht = path.match(/^\/api\/admin\/shifts\/([A-Za-z0-9-]+)\/time$/);
+        if (sht && ['POST', 'DELETE'].includes(req.method)) return adminEditShiftTime(req, env, sht[1], who);
 
         // จัดการบัญชีพนักงาน (เจ้าของร้านสร้าง/แก้/ลบพนักงานในร้านตัวเองได้)
         if (path === '/api/admin/staff' && req.method === 'GET') return listStaffAccounts(env, who);
         if (path === '/api/admin/staff' && req.method === 'POST') return createStaffAccount(req, env, who);
-        const stf = path.match(/^\/api\/admin\/staff\/([a-z0-9_.-]{3,32})(\/(password|shops))?$/);
+        const stf = path.match(/^\/api\/admin\/staff\/([a-z0-9_.-]{3,32})(\/(password|shops|name))?$/);
+        if (stf && stf[3] === 'name' && req.method === 'POST') {
+          if (!(await ownedStaffAccount(env, who, stf[1]))) return fail(404, 'ไม่พบบัญชีพนักงานนี้');
+          return setDisplayName(req, env, stf[1]);
+        }
         if (stf && stf[3] === 'password' && req.method === 'POST') return resetStaffPassword(req, env, who, stf[1]);
         if (stf && stf[3] === 'shops' && req.method === 'POST') return updateStaffShops(req, env, who, stf[1]);
         if (stf && !stf[2] && req.method === 'DELETE') return deleteStaffAccount(env, who, stf[1]);

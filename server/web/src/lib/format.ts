@@ -40,6 +40,14 @@ export const thDay = (day: string): string =>
     timeZone: 'UTC',
   });
 
+export const RANGES: { id: RangeId; label: string }[] = [
+  { id: 'today', label: 'วันนี้' },
+  { id: 'yesterday', label: 'เมื่อวาน' },
+  { id: '7', label: '7 วัน' },
+  { id: '30', label: '30 วัน' },
+  { id: 'month', label: 'เดือนนี้' },
+];
+
 export function rangeDays(r: RangeId): [string, string] {
   const today = bkkDay();
   if (r === 'yesterday') {

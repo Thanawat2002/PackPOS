@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/table';
 import { addDays, bkkDay, int, money, ROUND_DAY_HINT } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { nameOf } from '@/lib/names';
 import type { ApiFn, Sale, SaleItem, Shop } from '@/types';
 
 interface SalesPageProps {
@@ -69,7 +70,7 @@ export function SalesPage({ api, shops, forcedShopId, ensureShops }: SalesPagePr
 
   const list = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return sales.filter((s) => !q || `${s.receipt_no} ${s.staff || ''}`.toLowerCase().includes(q));
+    return sales.filter((s) => !q || `${s.receipt_no} ${s.staff || ''} ${nameOf(s.staff)}`.toLowerCase().includes(q));
   }, [sales, search]);
 
   const paidTotal = useMemo(
@@ -174,7 +175,7 @@ export function SalesPage({ api, shops, forcedShopId, ensureShops }: SalesPagePr
                   : s.payment === 'CASH'
                     ? 'เงินสด'
                     : 'โอนเงิน'}
-                {s.staff ? ` · ${s.staff}` : ''}
+                {s.staff ? ` · ${nameOf(s.staff)}` : ''}
               </div>
               <div className="text-base font-extrabold tabular-nums text-emerald-700">
                 {money(s.total)} ฿
@@ -236,7 +237,7 @@ export function SalesPage({ api, shops, forcedShopId, ensureShops }: SalesPagePr
                       <TableCell>{s.receipt_no}</TableCell>
                       <TableCell>{(s.created_at || '').slice(0, 16)}</TableCell>
                       <TableCell>{shopName(s.shop_id)}</TableCell>
-                      <TableCell>{s.staff || <span className="text-muted-foreground">-</span>}</TableCell>
+                      <TableCell>{nameOf(s.staff) || <span className="text-muted-foreground">-</span>}</TableCell>
                       <TableCell>
                         {s.payment === 'MIXED'
                           ? `ผสม (${money(s.cash_amount || 0)}+${money(s.transfer_amount || 0)})`

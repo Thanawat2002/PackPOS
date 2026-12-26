@@ -3,6 +3,7 @@ import { Package } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { loadRemembered, saveRemembered } from '@/lib/remember';
 import type { ShopBrief, UserRole } from '@/types';
 
 interface LoginViewProps {
@@ -10,7 +11,9 @@ interface LoginViewProps {
 }
 
 export function LoginView({ onLogin }: LoginViewProps) {
-  const [username, setUsername] = useState('');
+  const [saved] = useState(loadRemembered);
+  const [username, setUsername] = useState(saved.username);
+  const [remember, setRemember] = useState(saved.remember);
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -45,6 +48,7 @@ export function LoginView({ onLogin }: LoginViewProps) {
         return;
       }
       setPassword('');
+      saveRemembered(data.username, remember);
       const shopList = data.shops?.length ? data.shops : data.shop ? [data.shop] : [];
       onLogin(data.token, data.username, data.role === 'shop' ? 'shop' : 'admin', shopList);
     } finally {
@@ -79,8 +83,18 @@ export function LoginView({ onLogin }: LoginViewProps) {
               onChange={(e) => setPassword(e.target.value)}
               placeholder="รหัสผ่าน"
               autoComplete="current-password"
+              autoFocus={Boolean(saved.username)}
               required
             />
+            <label className="flex w-fit cursor-pointer items-center gap-2 text-sm text-slate-600">
+              <input
+                type="checkbox"
+                checked={remember}
+                onChange={(e) => setRemember(e.target.checked)}
+                className="h-4 w-4 accent-emerald-600"
+              />
+              จำชื่อผู้ใช้
+            </label>
             <Button type="submit" disabled={busy} className="w-full">
               เข้าสู่ระบบ
             </Button>

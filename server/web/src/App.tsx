@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Toaster, toast } from 'sonner';
 import { Header } from '@/components/Header';
+import { HoursPage } from '@/components/HoursPage';
 import { LoginView } from '@/components/LoginView';
 import { OverviewPage } from '@/components/OverviewPage';
+import { ProfitPage } from '@/components/ProfitPage';
 import { SalesPage } from '@/components/SalesPage';
 import { ShiftsPage } from '@/components/ShiftsPage';
 import { ShopsPage } from '@/components/ShopsPage';
@@ -12,16 +14,19 @@ import { StorePickerView } from '@/components/StorePickerView';
 import {
   clearSession,
   createApi,
+  getActiveShop,
   getRole,
   getToken,
   getUserShops,
   getUsername,
   saveSession,
+  setActiveShopStorage,
   type ActiveStoreSelection,
 } from '@/lib/api';
+import { setNames } from '@/lib/names';
 import type { MeResponse, PageId, Shop, ShopBrief, UserRole } from '@/types';
 
-const VALID_PAGES: PageId[] = ['overview', 'stock', 'sales', 'shifts', 'staff', 'shops'];
+const VALID_PAGES: PageId[] = ['overview', 'stock', 'sales', 'profit', 'shifts', 'hours', 'staff', 'shops'];
 
 function pageFromHash(role: UserRole): PageId {
   const h = window.location.hash.slice(1) as PageId;
@@ -35,10 +40,14 @@ export default function App() {
   const [username, setUsername] = useState(() => getUsername());
   const [role, setRole] = useState<UserRole>(() => getRole());
   const [userShops, setUserShops] = useState<ShopBrief[]>(() => getUserShops());
-  const [activeShop, setActiveShop] = useState<ActiveStoreSelection>(null);
+  const [activeShop, setActiveShop] = useState<ActiveStoreSelection>(() =>
+    getToken() && getRole() === 'shop' ? getActiveShop() : null
+  );
   const [meLoaded, setMeLoaded] = useState(false);
   const [page, setPage] = useState<PageId>(() => pageFromHash(getRole()));
   const [shops, setShops] = useState<Shop[]>([]);
+
+  const [, bumpNames] = useState(0);
 
   const logout = useCallback(() => {
     const token = getToken();
@@ -73,10 +82,19 @@ export default function App() {
     []
   );
 
+  // จำร้านที่เลือกไว้ refresh แล้วจะได้ไม่ต้องเลือกใหม่ (ล้างเมื่อออกจากระบบหรือกดสลับร้าน)
+  useEffect(() => setActiveShopStorage(activeShop), [activeShop]);
+
   const reloadShops = useCallback(async () => {
     const d = await api<{ ok: true; shops: Shop[] }>('/shops');
     setShops(d.shops);
     return d.shops;
+  }, [api]);
+
+  const reloadNames = useCallback(async () => {
+    const d = await api<{ ok: true; names: Record<string, string> }>('/names');
+    setNames(d.names);
+    bumpNames((n) => n + 1);
   }, [api]);
 
   const ensureShops = useCallback(async () => {
@@ -105,8 +123,8 @@ export default function App() {
           setPage((p) => (p === 'shops' ? 'overview' : p));
           setActiveShop((cur) => {
             if (cur === 'ALL' && list.length > 1) return 'ALL';
-            if (cur && cur !== 'ALL' && list.some((s) => s.id === cur.id)) return cur;
-            return list.length === 1 ? list[0] : null;
+            const same = cur && cur !== 'ALL' && list.find((s) => s.id === cur.id);
+            return same || (list.length === 1 ? list[0] : null);
           });
         } else {
           setActiveShop(null);
@@ -115,7 +133,8 @@ export default function App() {
       .catch(() => {})
       .finally(() => setMeLoaded(true));
     reloadShops().catch(() => {});
-  }, [authed, api, reloadShops]);
+    reloadNames().catch(() => {});
+  }, [authed, api, reloadShops, reloadNames]);
 
   useEffect(() => {
     const onHash = () => setPage(pageFromHash(role));
@@ -200,6 +219,7 @@ export default function App() {
             canSwitchStore={role === 'shop' && userShops.length > 1}
             onSwitchStore={handleSwitchStore}
             onLogout={logout}
+            onNameSaved={reloadNames}
           />
           <main className="mx-auto max-w-[1200px] p-3 pb-24 sm:p-5 md:pb-8">
             {page === 'overview' && (
@@ -226,6 +246,7 @@ export default function App() {
                 ensureShops={ensureShops}
               />
             )}
+            {page === 'profit' && <ProfitPage key={forcedShopId} api={api} shops={scopedShops} forcedShopId={forcedShopId} />}
             {page === 'shifts' && (
               <ShiftsPage
                 api={api}
@@ -234,11 +255,13 @@ export default function App() {
                 ensureShops={ensureShops}
               />
             )}
+            {page === 'hours' && <HoursPage api={api} shops={scopedShops} forcedShopId={forcedShopId} />}
             {page === 'staff' && role === 'shop' && (
               <StaffPage
                 api={api}
                 ownerShops={userShops}
                 activeShop={activeShop === 'ALL' ? null : activeShop}
+                onNamesChanged={reloadNames}
               />
             )}
             {page === 'shops' && role === 'admin' && (

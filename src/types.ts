@@ -20,6 +20,16 @@ export interface Product {
   updated_at: string;
 }
 
+/** ช่องที่ไม่ส่งจะคงค่าเดิม */
+export interface ProductPatch {
+  id: string;
+  price?: number;
+  unit?: string;
+  min_qty?: number;
+  category?: string;
+  active?: boolean;
+}
+
 export interface SaveProductInput {
   id?: string;
   name: string;
@@ -171,11 +181,19 @@ export interface SyncStatus {
   last_sync: string;
   error: string;
   username: string;
+  names?: Record<string, string>;
   account_role: string;
   auth_required: boolean;
   shop: ShopInfo | null;
   license: LicenseStatus;
   changed: boolean;
+}
+
+export interface AutoBackupStatus {
+  dir: string;
+  latest: string | null;
+  count: number;
+  error: string;
 }
 
 export interface SyncConfigView {

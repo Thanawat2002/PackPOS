@@ -21,6 +21,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { isLongShift, LONG_SHIFT_TEXT, nowStr } from '@/lib/format';
+import { nameOf } from '@/lib/names';
 import { cn } from '@/lib/utils';
 import type { DesktopPage, Shift, SyncStatus } from '@/types';
 
@@ -89,7 +90,7 @@ export function Sidebar({
               <div className="flex items-center gap-1.5 truncate text-[11px] text-slate-400">
                 <span className="truncate">
                   {syncStatus?.shop
-                    ? `${syncStatus.shop.code}${syncStatus.username ? ` · ${syncStatus.username}` : ''}`
+                    ? `${syncStatus.shop.code}${syncStatus.username ? ` · ${nameOf(syncStatus.username)}` : ''}`
                     : `v${version}`}
                 </span>
                 {syncStatus?.username && (
@@ -207,7 +208,7 @@ export function Sidebar({
         <div className="space-y-2 border-t border-slate-800 p-2 text-xs lg:p-3">
           {syncStatus?.username && (
             <div
-              title={`เข้าสู่ระบบ: ${syncStatus.username} (${roleMeta.label})${activeShift ? ` · เข้างาน ${activeShift.opened_at}` : ''}`}
+              title={`เข้าสู่ระบบ: ${nameOf(syncStatus.username)} (${roleMeta.label})${activeShift ? ` · เข้างาน ${activeShift.opened_at}` : ''}`}
               className="flex items-center justify-center gap-2 rounded-xl bg-slate-800/60 px-2 py-2 text-slate-300 lg:justify-start lg:px-2.5"
             >
               <RoleIcon
@@ -222,7 +223,7 @@ export function Sidebar({
               />
               <div className="hidden min-w-0 flex-1 lg:block">
                 <div className="flex items-center gap-1.5">
-                  <span className="truncate font-medium text-white">{syncStatus.username}</span>
+                  <span className="truncate font-medium text-white">{nameOf(syncStatus.username)}</span>
                 </div>
                 <div className="mt-0.5 flex items-center gap-1.5">
                   <span

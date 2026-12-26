@@ -11,7 +11,9 @@ import { SettingsPage } from '@/components/SettingsPage'
 import { ShiftModal } from '@/components/ShiftModal'
 import { Sidebar } from '@/components/Sidebar'
 import { StockPage } from '@/components/StockPage'
+import { UpdateBanner } from '@/components/UpdateBanner'
 import { api } from '@/lib/api'
+import { setNames } from '@/lib/names'
 import type { DesktopPage, Product, SettingsMap, Shift, SyncStatus } from '@/types'
 
 const DEFAULT_SETTINGS: SettingsMap = {
@@ -31,6 +33,8 @@ const DEFAULT_SETTINGS: SettingsMap = {
   auto_print: '1',
 }
 
+const HOUR = 3600_000
+
 export default function App() {
   const [ready, setReady] = useState(false)
   const [connected, setConnected] = useState(false)
@@ -45,6 +49,8 @@ export default function App() {
   const [shiftModalOpen, setShiftModalOpen] = useState(false)
   const [preview, setPreview] = useState<{ title: string; html: string } | null>(null)
   const [updateAvailable, setUpdateAvailable] = useState<string | null>(null)
+  const [updateSnoozed, setUpdateSnoozed] = useState(false)
+  const [updateProgress, setUpdateProgress] = useState<string | null>(null)
 
   const loadData = useCallback(async () => {
     try {
@@ -76,6 +82,7 @@ export default function App() {
       const update = await check()
       if (update) {
         setUpdateAvailable(update.version)
+        if (!silent) setUpdateSnoozed(false)
         if (!silent) toast.success(`พบเวอร์ชันใหม่ v${update.version}`)
       } else if (!silent) {
         toast.info('ใช้งานเวอร์ชันล่าสุดอยู่แล้ว')
@@ -86,16 +93,56 @@ export default function App() {
   }, [])
 
   async function installUpdate() {
+    if (updateProgress) return
+    const ok = await api.confirm(
+      'โปรแกรมจะปิดเพื่อติดตั้งเวอร์ชันใหม่ สินค้าในตะกร้าที่ยังไม่ได้คิดเงินจะหาย ต้องการอัปเดตตอนนี้หรือไม่?',
+      'อัปเดตโปรแกรม'
+    )
+    if (!ok) return
+    setUpdateSnoozed(false)
+    setUpdateProgress('กำลังเตรียมอัปเดต...')
     try {
-      toast.info('กำลังดาวน์โหลดและติดตั้งอัปเดต...')
       const update = await check()
-      if (update) {
-        await update.downloadAndInstall()
+      if (!update) {
+        setUpdateAvailable(null)
+        setUpdateProgress(null)
+        return
       }
+      let size = 0
+      let loaded = 0
+      await update.downloadAndInstall((e) => {
+        if (e.event === 'Started') size = e.data.contentLength || 0
+        if (e.event === 'Progress') {
+          loaded += e.data.chunkLength
+          setUpdateProgress(size ? `กำลังดาวน์โหลด ${Math.round((loaded / size) * 100)}%` : 'กำลังดาวน์โหลด...')
+        }
+        if (e.event === 'Finished') setUpdateProgress('กำลังติดตั้ง...')
+      })
+      // Windows ปิดโปรแกรมให้เองก่อนถึงบรรทัดนี้ ระบบอื่นต้องเปิดใหม่เอง
+      setUpdateProgress('ติดตั้งแล้ว กรุณาปิดแล้วเปิดโปรแกรมใหม่')
     } catch (err) {
+      setUpdateProgress(null)
       toast.error(`อัปเดตไม่สำเร็จ: ${String(err)}`)
     }
   }
+
+  // เครื่องหน้าร้านเปิดค้างไว้หลายวัน จึงต้องเช็กซ้ำ ไม่ใช่แค่ตอนเปิดโปรแกรม
+  useEffect(() => {
+    const recheck = () => checkForUpdate(true)
+    recheck()
+    const timer = setInterval(recheck, HOUR)
+    window.addEventListener('online', recheck)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('online', recheck)
+    }
+  }, [checkForUpdate])
+
+  useEffect(() => {
+    if (!updateSnoozed) return
+    const timer = setTimeout(() => setUpdateSnoozed(false), 4 * HOUR)
+    return () => clearTimeout(timer)
+  }, [updateSnoozed])
 
   useEffect(() => {
     Promise.all([api.appVersion(), api.syncConfig()])
@@ -112,11 +159,10 @@ export default function App() {
       if (st.changed) loadData()
     })
 
-    checkForUpdate(true)
     return () => {
       unlistenPromise.then((fn) => fn()).catch(() => { })
     }
-  }, [loadData, checkForUpdate])
+  }, [loadData])
 
   if (!ready) {
     return (
@@ -126,9 +172,19 @@ export default function App() {
     )
   }
 
+  const updateBanner = updateAvailable && !updateSnoozed && (
+    <UpdateBanner
+      version={updateAvailable}
+      progress={updateProgress}
+      onInstall={installUpdate}
+      onLater={() => setUpdateSnoozed(true)}
+    />
+  )
+
   if (!connected) {
     return (
       <>
+        {updateBanner}
         <LoginScreen
           version={version}
           onConnected={() => {
@@ -141,6 +197,7 @@ export default function App() {
     )
   }
 
+  setNames(syncStatus?.names)
   const authRequired = Boolean(syncStatus?.auth_required)
   const readOnly = authRequired || Boolean(syncStatus?.license?.read_only)
   const isStaff = syncStatus?.account_role === 'staff'
@@ -166,7 +223,9 @@ export default function App() {
     }
 
     return (
-      <div className="flex h-dvh flex-col overflow-hidden bg-background md:flex-row">
+      <div className="flex h-dvh flex-col overflow-hidden bg-background">
+        {updateBanner}
+        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         <Sidebar
           page={visiblePage}
           onNavigate={setPage}
@@ -248,6 +307,7 @@ export default function App() {
             />
           )}
         </main>
+        </div>
 
         <ShiftModal
           open={shiftModalOpen}

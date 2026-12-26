@@ -8,6 +8,8 @@ import {
   Package,
   ReceiptText,
   Store,
+  Timer,
+  TrendingUp,
   Users,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -21,14 +23,17 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { getToken, type ActiveStoreSelection } from '@/lib/api';
+import { nameOf } from '@/lib/names';
 import { cn } from '@/lib/utils';
 import type { PageId, UserRole } from '@/types';
 
-const NAV_ITEMS: { id: PageId; label: string; icon: typeof BarChart3; roles?: UserRole[] }[] = [
+const NAV_ITEMS: { id: PageId; label: string; short?: string; icon: typeof BarChart3; roles?: UserRole[] }[] = [
   { id: 'overview', label: 'ภาพรวม', icon: BarChart3 },
   { id: 'stock', label: 'สต๊อก', icon: Boxes },
   { id: 'sales', label: 'บิล', icon: ReceiptText },
-  { id: 'shifts', label: 'เข้า-ออกงาน', icon: ArrowLeftRight },
+  { id: 'profit', label: 'กำไร', icon: TrendingUp },
+  { id: 'shifts', label: 'เข้า-ออกงาน', short: 'เข้า-ออก', icon: ArrowLeftRight },
+  { id: 'hours', label: 'ชั่วโมง', icon: Timer },
   { id: 'staff', label: 'พนักงาน', icon: Users, roles: ['shop'] },
   { id: 'shops', label: 'สาขา', icon: Store, roles: ['admin'] },
 ];
@@ -43,6 +48,7 @@ interface HeaderProps {
   canSwitchStore: boolean;
   onSwitchStore: () => void;
   onLogout: () => void;
+  onNameSaved: () => Promise<void>;
 }
 
 export function Header({
@@ -55,12 +61,14 @@ export function Header({
   canSwitchStore,
   onSwitchStore,
   onLogout,
+  onNameSaved,
 }: HeaderProps) {
   const [pwOpen, setPwOpen] = useState(false);
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newPassword2, setNewPassword2] = useState('');
   const [pwErr, setPwErr] = useState('');
+  const [displayName, setDisplayName] = useState('');
   const [busy, setBusy] = useState(false);
 
   const visibleNav = NAV_ITEMS.filter((item) => !item.roles || item.roles.includes(role));
@@ -70,7 +78,30 @@ export function Header({
     setNewPassword('');
     setNewPassword2('');
     setPwErr('');
+    const shown = nameOf(username);
+    setDisplayName(shown === username ? '' : shown);
     setPwOpen(true);
+  }
+
+  async function handleNameSubmit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const res = await fetch('/api/admin/me/name', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + getToken(), 'content-type': 'application/json' },
+        body: JSON.stringify({ display_name: displayName }),
+      }).catch(() => null);
+      const data = (await res?.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      if (!data?.ok) {
+        toast.error(data?.error || 'บันทึกชื่อไม่สำเร็จ');
+        return;
+      }
+      await onNameSaved().catch(() => {});
+      toast.success('บันทึกชื่อที่แสดงแล้ว');
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function handlePwSubmit(e: FormEvent) {
@@ -129,13 +160,13 @@ export function Header({
                 key={id}
                 onClick={() => onNavigate(id)}
                 className={cn(
-                  'inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-medium transition-colors',
+                  'inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl px-2 py-2 text-sm font-medium transition-colors xl:px-3',
                   page === id
                     ? 'bg-emerald-600 text-white shadow-xs'
                     : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                 )}
               >
-                <Icon className="h-4 w-4" />
+                <Icon className="hidden h-4 w-4 xl:block" />
                 {label}
               </button>
             ))}
@@ -164,17 +195,17 @@ export function Header({
                 </span>
               ) : null)}
 
-            <span className="hidden text-xs text-slate-400 lg:inline">{username}</span>
+            <span className="hidden text-xs text-slate-400 xl:inline">{nameOf(username)}</span>
 
             <Button
               variant="outline"
               size="sm"
               onClick={openPwModal}
-              title="เปลี่ยนรหัสผ่าน"
+              title="บัญชีของฉัน"
               className="h-8 rounded-lg border-slate-700 bg-transparent px-2 text-slate-200 hover:bg-slate-800 hover:text-white sm:px-2.5"
             >
               <KeyRound className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">รหัสผ่าน</span>
+              <span className="hidden xl:inline">บัญชี</span>
             </Button>
             <Button
               variant="outline"
@@ -184,7 +215,7 @@ export function Header({
               className="h-8 rounded-lg border-slate-700 bg-transparent px-2 text-slate-200 hover:bg-slate-800 hover:text-white sm:px-2.5"
             >
               <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">ออก</span>
+              <span className="hidden xl:inline">ออก</span>
             </Button>
           </div>
         </div>
@@ -196,7 +227,7 @@ export function Header({
           className="grid px-1 py-1"
           style={{ gridTemplateColumns: `repeat(${visibleNav.length}, minmax(0, 1fr))` }}
         >
-          {visibleNav.map(({ id, label, icon: Icon }) => {
+          {visibleNav.map(({ id, label, short, icon: Icon }) => {
             const active = page === id;
             return (
               <button
@@ -215,7 +246,7 @@ export function Header({
                 >
                   <Icon className="h-[18px] w-[18px]" />
                 </div>
-                <span className={cn(active && 'font-semibold')}>{label}</span>
+                <span className={cn('whitespace-nowrap', active && 'font-semibold')}>{short || label}</span>
               </button>
             );
           })}
@@ -225,11 +256,30 @@ export function Header({
       <Dialog open={pwOpen} onOpenChange={setPwOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>เปลี่ยนรหัสผ่าน</DialogTitle>
-            <DialogDescription>
-              เปลี่ยนแล้ว เครื่องอื่นที่ login ค้างไว้จะถูกออกจากระบบ
-            </DialogDescription>
+            <DialogTitle>บัญชีของฉัน</DialogTitle>
+            <DialogDescription>เข้าสู่ระบบด้วย {username}</DialogDescription>
           </DialogHeader>
+          <form onSubmit={handleNameSubmit} className="mb-4 flex items-end gap-2 border-b border-border pb-4">
+            <label className="grid flex-1 gap-1 text-sm">
+              ชื่อที่แสดง
+              <Input
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder={username}
+                maxLength={40}
+                autoComplete="off"
+              />
+            </label>
+            <Button type="submit" variant="outline" disabled={busy}>
+              บันทึกชื่อ
+            </Button>
+          </form>
+          <p className="mb-2 text-sm">
+            เปลี่ยนรหัสผ่าน
+            <span className="block text-xs text-muted-foreground">
+              เปลี่ยนแล้ว เครื่องอื่นที่ login ค้างไว้จะถูกออกจากระบบ
+            </span>
+          </p>
           <form onSubmit={handlePwSubmit} className="grid gap-2.5">
             <Input
               type="password"

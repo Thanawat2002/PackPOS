@@ -17,7 +17,7 @@ export interface MeResponse {
   shops: ShopBrief[];
 }
 
-export type PageId = 'overview' | 'stock' | 'sales' | 'shifts' | 'staff' | 'shops';
+export type PageId = 'overview' | 'stock' | 'sales' | 'profit' | 'shifts' | 'hours' | 'staff' | 'shops';
 
 export type RangeId = 'today' | 'yesterday' | '7' | '30' | 'month';
 
@@ -70,6 +70,47 @@ export interface Product {
   sort_order: number;
   min_qty: number;
   active: number;
+}
+
+export interface ProductCost {
+  product_id: string;
+  effective_from: string;
+  cost: number;
+  edited_by: string;
+}
+
+export interface CostsResponse {
+  ok: true;
+  products: Product[];
+  costs: ProductCost[]; // ใหม่สุดก่อน
+}
+
+export interface ProfitDay {
+  day: string;
+  shop_id: string;
+  revenue: number; // เฉพาะสินค้าที่มีต้นทุน
+  cost: number;
+  missing_revenue: number;
+  estimated: boolean;
+}
+
+export interface ProfitProduct {
+  shop_id: string;
+  product_id: string;
+  name: string;
+  size: string;
+  unit: string;
+  qty: number;
+  revenue: number;
+  cost: number;
+  missing: boolean;
+  estimated: boolean;
+}
+
+export interface ProfitResponse {
+  ok: true;
+  daily: ProfitDay[];
+  products: ProfitProduct[];
 }
 
 export interface StockRow {
@@ -144,6 +185,34 @@ export interface Shift {
   round_day: string;
 }
 
+export interface HoursShift {
+  id: string;
+  staff: string;
+  shop_id: string;
+  shop_code?: string;
+  shop_name?: string;
+  device_no: number;
+  day: string;
+  state: 'ok' | 'open' | 'review';
+  seconds: number;
+  opened_at: string;
+  closed_at: string | null;
+  raw_opened_at: string;
+  raw_closed_at: string | null;
+  edit: { reason: string; edited_by: string; edited_at: string } | null;
+  bills?: number;
+  last_bill_at?: string | null;
+}
+
+export interface StaffHours {
+  staff: string;
+  seconds: number;
+  days: number;
+  review: number;
+  open: number;
+  shifts: HoursShift[];
+}
+
 export interface ShiftMovement {
   id: string;
   doc_no: string;
@@ -160,6 +229,7 @@ export interface ShiftMovement {
 
 export interface BranchAccount {
   username: string;
+  display_name?: string;
   shop_code: string;
   shop_name: string;
   shops?: ShopBrief[];
