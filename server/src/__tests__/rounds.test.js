@@ -153,6 +153,18 @@ describe('รายงานนับตามรอบทำงาน', () => {
     expect((await get(`shifts?from=${D25}&to=${D26}&staff=STAFFA`)).shifts.map((s) => s.id)).toEqual(['sh2', 'sh1']);
   });
 
+  test('เลือกเฉพาะพนักงาน: ซ่อนกะของเจ้าของ แต่กะของบัญชีที่ลบไปแล้วยังอยู่ถ้ามีบิล', async () => {
+    await ok('POST', '/api/admin/staff', { token: ownerWeb, body: { username: 'staffb', password: PW, shop_code: 'SM', shop_codes: ['SM'] } });
+    const open = (id, staff, device_no) => shift({ id, staff, device_no, status: 'OPEN', opened_at: '2026-12-26 09:00:00', closed_at: null });
+    await push(owner, {
+      shifts: [open('own', ' Owner1', 5), open('gone', 'gone', 6), open('goneSold', 'gone', 7), open('new', 'staffb', 8)],
+      sales: [sale('b5', 10, '2026-12-26 09:30:00', 'own'), sale('b6', 10, '2026-12-26 09:30:00', 'goneSold')],
+    });
+    const ids = async (q) => (await get(`shifts?from=${D25}&to=${D26}${q}`)).shifts.map((s) => s.id).sort();
+    expect(await ids('&role=staff')).toEqual(['goneSold', 'new', 'sh1', 'sh2', 'sh3']);
+    expect(await ids('')).toEqual(['gone', 'goneSold', 'new', 'own', 'sh1', 'sh2', 'sh3']);
+  });
+
   test('บัญชีเดียวทำต่อกันหลายสัปดาห์: บิลอยู่วันเดียวเสมอ ไม่ว่าจะเลือกช่วงไหน', async () => {
     const at = (min) => new Date(Date.UTC(2026, 9, 1) + min * 60_000).toISOString().slice(0, 19).replace('T', ' ');
     const opens = Array.from({ length: 90 }, (_, i) => 360 + i * 480 + (((i * i * 11) % 101) % 21) - 10);

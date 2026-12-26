@@ -1238,6 +1238,18 @@ async function adminSaleItems(env, id, who) {
   return json({ ok: true, items: results });
 }
 
+// รอบของพนักงาน = ไม่ใช่บัญชีเจ้าของ/แอดมิน ถ้าบัญชีถูกลบไปแล้วให้เหลือเฉพาะรอบที่มีบิล ประวัติยอดขายจะได้ไม่หาย
+async function onlyStaffRounds(env, groups) {
+  const { results: users } = await env.DB.prepare('SELECT username, parent_username FROM admin_users').all();
+  const isStaff = new Map(users.map((u) => [u.username, Boolean(u.parent_username)]));
+  const known = (g) => isStaff.get(String(g.staff).trim().toLowerCase());
+  const unknownIds = groups.filter((g) => known(g) === undefined).flatMap((g) => g.ids);
+  const { results: sold } = await env.DB.prepare('SELECT DISTINCT shift_id FROM sales WHERE shift_id IN (SELECT value FROM json_each(?))')
+    .bind(JSON.stringify(unknownIds)).all();
+  const hasBills = new Set(sold.map((r) => r.shift_id));
+  return groups.filter((g) => known(g) ?? g.ids.some((id) => hasBills.has(id)));
+}
+
 async function adminShifts(env, url, who) {
   const { from, to } = range(url);
   const scopeIds = resolveScopeIds(who, url.searchParams.get('shop'));
@@ -1254,11 +1266,12 @@ async function adminShifts(env, url, who) {
     g.ids.push(r.id);
     if (r.status === 'OPEN') g.open = true;
   }
-  const picked = [...groups.values()]
+  let picked = [...groups.values()]
     .filter((g) => g.open || (g.day >= from && g.day <= to))
     .filter((g) => !['OPEN', 'CLOSED'].includes(status) || g.open === (status === 'OPEN'))
     .filter((g) => String(g.staff).toLowerCase().includes(staffQ))
     .sort((a, b) => b.open - a.open || (a.start < b.start ? 1 : -1));
+  if (url.searchParams.get('role') === 'staff') picked = await onlyStaffRounds(env, picked);
   const ids = [];
   let truncated = false;
   for (const g of picked) {

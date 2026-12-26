@@ -135,6 +135,7 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
   const [from, setFrom] = useState(() => addDays(today, -6));
   const [to, setTo] = useState(today);
   const [status, setStatus] = useState('');
+  const [role, setRole] = useState('staff');
   const [staffFilter, setStaffFilter] = useState('');
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [loading, setLoading] = useState(false);
@@ -169,6 +170,7 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
         to,
         shop: effectiveShop,
         status,
+        role,
         staff: staffFilter.trim(),
       });
       const d = await api<{ ok: true; shifts: Shift[] }>('/shifts?' + params);
@@ -178,7 +180,7 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
     } finally {
       setLoading(false);
     }
-  }, [api, ensureShops, from, to, effectiveShop, status, staffFilter]);
+  }, [api, ensureShops, from, to, effectiveShop, status, role, staffFilter]);
 
   useEffect(() => {
     load();
@@ -275,6 +277,11 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
             ติดตามเวลาล็อกอินเข้า-ออกงานของพนักงาน พร้อมสรุปยอดขายและรายการรับ-เบิกสต๊อกในแต่ละรอบการทำงาน
           </p>
           <p className="text-xs text-muted-foreground">{ROUND_DAY_HINT}</p>
+          {role === 'staff' && (
+            <p className="text-xs text-muted-foreground">
+              ไม่รวมกะของเจ้าของร้าน ยอดหน้านี้จึงอาจน้อยกว่าหน้าภาพรวม
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -305,6 +312,15 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
             onChange={(e) => setTo(e.target.value)}
             className="w-36"
           />
+          <Select
+            value={role}
+            onChange={(e) => setRole(e.target.value)}
+            className="w-36"
+            aria-label="แสดงกะของใคร"
+          >
+            <option value="staff">เฉพาะพนักงาน</option>
+            <option value="">ทุกคน</option>
+          </Select>
           <Select
             value={status}
             onChange={(e) => setStatus(e.target.value)}
