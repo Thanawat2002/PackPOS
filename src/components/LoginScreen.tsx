@@ -1,12 +1,13 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
-import { Package } from 'lucide-react';
+import { Package, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { api } from '@/lib/api';
-import { loadRemembered, saveRemembered } from '@/lib/remember';
+import { forgetUser, loadRemembered, saveRemembered } from '@/lib/remember';
+import { cn } from '@/lib/utils';
 import type { ShopInfo } from '@/types';
 
 interface LoginScreenProps {
@@ -18,13 +19,27 @@ interface LoginScreenProps {
 
 export function LoginScreen({ version, onConnected, relogin }: LoginScreenProps) {
   const [saved] = useState(loadRemembered);
-  const [username, setUsername] = useState(relogin ? relogin.username : saved.username);
+  const [username, setUsername] = useState(relogin ? relogin.username : saved.users[0] || '');
+  const [users, setUsers] = useState(saved.users);
+  const passwordRef = useRef<HTMLInputElement>(null);
   const [remember, setRemember] = useState(saved.remember);
   const [password, setPassword] = useState('');
   const [shops, setShops] = useState<ShopInfo[] | null>(null);
   const [shopCode, setShopCode] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  function pickUser(name: string) {
+    setUsername(name);
+    setPassword('');
+    setError('');
+    passwordRef.current?.focus();
+  }
+
+  function removeUser(name: string) {
+    setUsers(forgetUser(name));
+    if (username === name) setUsername('');
+  }
 
   async function connect(code: string) {
     await api.syncConnect({ username: username.trim(), password, shop_code: code });
@@ -102,6 +117,39 @@ export function LoginScreen({ version, onConnected, relogin }: LoginScreenProps)
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="grid gap-3">
+            {!relogin && !shops && users.length > 0 && (
+              <div role="group" aria-label="ชื่อที่จำไว้" className="flex max-h-32 flex-wrap gap-2 overflow-y-auto">
+                {users.map((u) => (
+                  <span
+                    key={u}
+                    className={cn(
+                      'inline-flex max-w-full items-center rounded-full border text-sm',
+                      u === username ? 'border-emerald-600 bg-emerald-50 font-semibold text-emerald-800' : 'border-slate-200 bg-white'
+                    )}
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={u === username}
+                      disabled={busy}
+                      onClick={() => pickUser(u)}
+                      className="min-w-0 cursor-pointer truncate py-1.5 pl-3 pr-1"
+                    >
+                      {u}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => removeUser(u)}
+                      aria-label={`เลิกจำ ${u}`}
+                      title="เลิกจำชื่อนี้"
+                      className="cursor-pointer py-2 pl-1 pr-2.5 text-slate-400 hover:text-red-600"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             <label className="grid gap-1 text-xs font-medium text-slate-600">
               ชื่อผู้ใช้
               <Input
@@ -117,6 +165,7 @@ export function LoginScreen({ version, onConnected, relogin }: LoginScreenProps)
             <label className="grid gap-1 text-xs font-medium text-slate-600">
               รหัสผ่าน
               <Input
+                ref={passwordRef}
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
