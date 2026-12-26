@@ -1,6 +1,6 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
-import { Package, X } from 'lucide-react';
+import { ChevronDown, Package, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -21,18 +21,36 @@ export function LoginScreen({ version, onConnected, relogin }: LoginScreenProps)
   const [saved] = useState(loadRemembered);
   const [username, setUsername] = useState(relogin ? relogin.username : saved.users[0] || '');
   const [users, setUsers] = useState(saved.users);
+  const [listOpen, setListOpen] = useState(false);
   const passwordRef = useRef<HTMLInputElement>(null);
+  const userBoxRef = useRef<HTMLDivElement>(null);
   const [remember, setRemember] = useState(saved.remember);
   const [password, setPassword] = useState('');
   const [shops, setShops] = useState<ShopInfo[] | null>(null);
   const [shopCode, setShopCode] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const canPick = !relogin && !shops && users.length > 0;
+
+  useEffect(() => {
+    if (!listOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (!userBoxRef.current?.contains(e.target as Node)) setListOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setListOpen(false);
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [listOpen]);
 
   function pickUser(name: string) {
     setUsername(name);
     setPassword('');
     setError('');
+    setListOpen(false);
     passwordRef.current?.focus();
   }
 
@@ -117,51 +135,66 @@ export function LoginScreen({ version, onConnected, relogin }: LoginScreenProps)
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="grid gap-3">
-            {!relogin && !shops && users.length > 0 && (
-              <div role="group" aria-label="ชื่อที่จำไว้" className="flex max-h-32 flex-wrap gap-2 overflow-y-auto">
-                {users.map((u) => (
-                  <span
-                    key={u}
-                    className={cn(
-                      'inline-flex max-w-full items-center rounded-full border text-sm',
-                      u === username ? 'border-emerald-600 bg-emerald-50 font-semibold text-emerald-800' : 'border-slate-200 bg-white'
-                    )}
+            <div ref={userBoxRef} className="relative grid gap-1 text-xs font-medium text-slate-600">
+              <label htmlFor="login-username">ชื่อผู้ใช้</label>
+              <div className="relative">
+                <Input
+                  id="login-username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  disabled={Boolean(shops)}
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  className={cn(canPick && 'pr-10')}
+                  required
+                />
+                {canPick && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setListOpen((o) => !o)}
+                    aria-expanded={listOpen}
+                    aria-label="เลือกชื่อที่จำไว้"
+                    className="absolute inset-y-0 right-0 flex w-10 cursor-pointer items-center justify-center text-slate-500 hover:text-slate-900"
                   >
-                    <button
-                      type="button"
-                      aria-pressed={u === username}
-                      disabled={busy}
-                      onClick={() => pickUser(u)}
-                      className="min-w-0 cursor-pointer truncate py-1.5 pl-3 pr-1"
-                    >
-                      {u}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => removeUser(u)}
-                      aria-label={`เลิกจำ ${u}`}
-                      title="เลิกจำชื่อนี้"
-                      className="cursor-pointer py-2 pl-1 pr-2.5 text-slate-400 hover:text-red-600"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </span>
-                ))}
+                    <ChevronDown className={cn('h-4 w-4 transition-transform', listOpen && 'rotate-180')} />
+                  </button>
+                )}
               </div>
-            )}
-            <label className="grid gap-1 text-xs font-medium text-slate-600">
-              ชื่อผู้ใช้
-              <Input
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                disabled={Boolean(shops)}
-                autoComplete="username"
-                autoCapitalize="none"
-                spellCheck={false}
-                required
-              />
-            </label>
+              {canPick && listOpen && (
+                <ul
+                  aria-label="ชื่อที่จำไว้"
+                  className="absolute inset-x-0 top-full z-10 mt-1 max-h-56 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-lg"
+                >
+                  {users.map((u) => (
+                    <li key={u} className={cn('flex items-center rounded-lg hover:bg-slate-100', u === username && 'bg-emerald-50')}>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => pickUser(u)}
+                        className={cn(
+                          'min-w-0 flex-1 cursor-pointer truncate px-3 py-2.5 text-left text-sm',
+                          u === username ? 'font-semibold text-emerald-800' : 'text-slate-900'
+                        )}
+                      >
+                        {u}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => removeUser(u)}
+                        aria-label={`เลิกจำ ${u}`}
+                        title="เลิกจำชื่อนี้"
+                        className="cursor-pointer p-3 text-slate-400 hover:text-red-600"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
             <label className="grid gap-1 text-xs font-medium text-slate-600">
               รหัสผ่าน
               <Input
