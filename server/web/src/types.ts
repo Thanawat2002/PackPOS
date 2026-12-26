@@ -188,6 +188,7 @@ export interface ShiftMovement {
 
 export interface BranchAccount {
   username: string;
+  display_name?: string;
   shop_code: string;
   shop_name: string;
   shops?: ShopBrief[];

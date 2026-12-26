@@ -28,9 +28,10 @@ interface StaffPageProps {
   api: ApiFn;
   ownerShops: ShopBrief[];
   activeShop: ShopBrief | null;
+  onNamesChanged: () => Promise<void>;
 }
 
-export function StaffPage({ api, ownerShops, activeShop }: StaffPageProps) {
+export function StaffPage({ api, ownerShops, activeShop, onNamesChanged }: StaffPageProps) {
   const [staff, setStaff] = useState<BranchAccount[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -40,6 +41,7 @@ export function StaffPage({ api, ownerShops, activeShop }: StaffPageProps) {
   );
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [newName, setNewName] = useState('');
   const [busy, setBusy] = useState(false);
 
   // Edit shops dialog
@@ -47,6 +49,11 @@ export function StaffPage({ api, ownerShops, activeShop }: StaffPageProps) {
   const [editCodes, setEditCodes] = useState<string[]>([]);
   const [editBusy, setEditBusy] = useState(false);
   const [editErr, setEditErr] = useState('');
+
+  // Display name dialog
+  const [nameUser, setNameUser] = useState('');
+  const [nameText, setNameText] = useState('');
+  const [nameBusy, setNameBusy] = useState(false);
 
   // Reset password dialog
   const [resetUser, setResetUser] = useState('');
@@ -94,12 +101,14 @@ export function StaffPage({ api, ownerShops, activeShop }: StaffPageProps) {
           shop_codes: selectedCodes,
           username: username.trim(),
           password,
+          display_name: newName,
         }),
       });
       setUsername('');
       setPassword('');
+      setNewName('');
       toast.success(`สร้างบัญชีพนักงาน ${d.username} แล้ว`);
-      await load();
+      await Promise.all([load(), onNamesChanged()]);
     } catch {
       // handled by api()
     } finally {
@@ -134,6 +143,24 @@ export function StaffPage({ api, ownerShops, activeShop }: StaffPageProps) {
       setEditErr(err instanceof Error ? err.message : 'บันทึกไม่สำเร็จ');
     } finally {
       setEditBusy(false);
+    }
+  }
+
+  async function handleSaveName(e: FormEvent) {
+    e.preventDefault();
+    setNameBusy(true);
+    try {
+      await api(`/staff/${encodeURIComponent(nameUser)}/name`, {
+        method: 'POST',
+        body: JSON.stringify({ display_name: nameText }),
+      });
+      toast.success('บันทึกชื่อที่แสดงแล้ว');
+      setNameUser('');
+      await Promise.all([load(), onNamesChanged()]);
+    } catch {
+      // handled by api()
+    } finally {
+      setNameBusy(false);
     }
   }
 
@@ -183,7 +210,7 @@ export function StaffPage({ api, ownerShops, activeShop }: StaffPageProps) {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>ชื่อผู้ใช้</TableHead>
+                  <TableHead>พนักงาน</TableHead>
                   <TableHead>ร้านที่รับผิดชอบ</TableHead>
                   <TableHead>สร้างเมื่อ</TableHead>
                   <TableHead>สถานะ</TableHead>
@@ -201,7 +228,10 @@ export function StaffPage({ api, ownerShops, activeShop }: StaffPageProps) {
                   return (
                     <TableRow key={a.username}>
                       <TableCell>
-                        <b>{a.username}</b>
+                        <b>{a.display_name || a.username}</b>
+                        {a.display_name && (
+                          <div className="text-xs text-muted-foreground">{a.username}</div>
+                        )}
                       </TableCell>
                       <TableCell>
                         <div className="flex flex-wrap gap-1">
@@ -226,6 +256,16 @@ export function StaffPage({ api, ownerShops, activeShop }: StaffPageProps) {
                             จัดการร้าน
                           </Button>
                         )}
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setNameUser(a.username);
+                            setNameText(a.display_name || '');
+                          }}
+                        >
+                          แก้ชื่อ
+                        </Button>
                         <Button
                           variant="outline"
                           size="sm"
@@ -300,6 +340,17 @@ export function StaffPage({ api, ownerShops, activeShop }: StaffPageProps) {
                 />
               </label>
               <label className="grid gap-1 text-xs font-medium text-slate-600">
+                ชื่อที่แสดง (ไม่บังคับ)
+                <Input
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  maxLength={40}
+                  autoComplete="off"
+                  placeholder="เช่น ตาล"
+                  className="w-48"
+                />
+              </label>
+              <label className="grid gap-1 text-xs font-medium text-slate-600">
                 รหัสผ่าน (อย่างน้อย 6 ตัว)
                 <Input
                   type="password"
@@ -357,6 +408,35 @@ export function StaffPage({ api, ownerShops, activeShop }: StaffPageProps) {
                 ยกเลิก
               </Button>
               <Button type="submit" disabled={editBusy}>
+                บันทึก
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(nameUser)} onOpenChange={(open) => !open && setNameUser('')}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>ชื่อที่แสดงของ {nameUser}</DialogTitle>
+            <DialogDescription>
+              ใช้แสดงในรายงาน บิล และโปรแกรม PackPOS รวมถึงประวัติเก่า พนักงานยังเข้าสู่ระบบด้วย {nameUser}
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveName} className="grid gap-2.5">
+            <Input
+              value={nameText}
+              onChange={(e) => setNameText(e.target.value)}
+              placeholder={`เว้นว่างเพื่อแสดง ${nameUser}`}
+              aria-label="ชื่อที่แสดง"
+              maxLength={40}
+              autoComplete="off"
+            />
+            <div className="mt-1 flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setNameUser('')}>
+                ยกเลิก
+              </Button>
+              <Button type="submit" disabled={nameBusy}>
                 บันทึก
               </Button>
             </div>

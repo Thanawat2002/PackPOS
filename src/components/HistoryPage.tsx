@@ -18,6 +18,7 @@ import {
 import { api } from '@/lib/api';
 import { int, money, todayStr } from '@/lib/format';
 import { buildDailySummary, buildReceipt } from '@/lib/slip';
+import { nameOf } from '@/lib/names';
 import type { Sale, SalesSummary, SettingsMap } from '@/types';
 
 interface HistoryPageProps {
@@ -147,7 +148,7 @@ export function HistoryPage({
             : s.payment === 'TRANSFER'
               ? 'โอนเงิน'
               : 'เงินสด',
-          s.staff,
+          nameOf(s.staff),
           s.note || '',
           s.status === 'VOID' ? 'ยกเลิก' : 'ชำระแล้ว',
           s.void_reason || '',

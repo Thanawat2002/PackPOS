@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input';
 import { api } from '@/lib/api';
 import { int, isLongShift, LONG_SHIFT_TEXT, money, nowStr, r2 } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { nameOf } from '@/lib/names';
 import type { SettingsMap, Shift } from '@/types';
 
 interface ShiftModalProps {
@@ -192,7 +193,7 @@ export function ShiftModal({
                     <Badge variant={isStaff ? 'off' : 'warn'}>{roleLabel}</Badge>
                   </div>
                   <div className="text-lg font-bold text-emerald-950">
-                    {displayShift.staff || loggedInUser || '-'}
+                    {nameOf(displayShift.staff || loggedInUser) || '-'}
                   </div>
                 </div>
                 <div className="text-right text-xs text-emerald-900">

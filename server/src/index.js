@@ -313,14 +313,19 @@ async function pull(req, env, shop) {
     const args = t.scoped ? [shop.id, since] : [since];
     return env.DB.prepare(`SELECT ${t.cols.join(', ')}, seq FROM ${n} WHERE ${where} ORDER BY seq LIMIT ${PULL_LIMIT}`).bind(...args);
   });
+  stmts.push(env.DB.prepare(
+    `SELECT username, display_name FROM admin_users WHERE display_name != ''
+     AND username IN (SELECT username FROM user_shops WHERE shop_id = ?)`
+  ).bind(shop.id));
   const results = await env.DB.batch(stmts);
+  const names = namesObject(results.at(-1).results);
   Object.keys(TABLES).forEach((n, i) => {
     const rows = results[i].results || [];
     next[n] = rows.length ? rows[rows.length - 1].seq : Number(cursors[n]) || 0;
     if (rows.length === PULL_LIMIT) more = true;
     changes[n] = rows.map(({ seq, ...r }) => r);
   });
-  return json({ ok: true, changes, cursors: next, more, username: shop.device_user || '', account_role: shop.device_role || '', license: licensePayload(shop) });
+  return json({ ok: true, changes, cursors: next, more, names, username: shop.device_user || '', account_role: shop.device_role || '', license: licensePayload(shop) });
 }
 
 async function redeemLicense(req, env, shop) {
@@ -835,6 +840,31 @@ async function adminDeleteAccount(env, username) {
   return json({ ok: true });
 }
 
+// ---------- ชื่อที่แสดง (ประวัติเก็บ username เสมอ แปลงเป็นชื่อตอนแสดงผล) ----------
+const namesObject = (rows) => Object.fromEntries((rows || []).map((r) => [r.username, r.display_name]));
+
+async function visibleNames(env, who) {
+  const stmt = who.role === 'admin'
+    ? env.DB.prepare("SELECT username, display_name FROM admin_users WHERE display_name != ''")
+    : env.DB.prepare("SELECT username, display_name FROM admin_users WHERE display_name != '' AND (username = ?1 OR parent_username = ?1)").bind(who.username);
+  return namesObject((await stmt.all()).results);
+}
+
+// คืนชื่อที่จัดช่องว่างแล้ว หรือ null ถ้ายาวเกิน
+function cleanDisplayName(value) {
+  const name = String(value ?? '').replace(/[\s\p{Cc}]+/gu, ' ').trim();
+  return [...name].length > 40 ? null : name;
+}
+
+async function setDisplayName(req, env, username) {
+  const body = await req.json().catch(() => ({}));
+  const name = cleanDisplayName(body?.display_name);
+  if (name === null) return fail(400, 'ชื่อที่แสดงยาวได้ไม่เกิน 40 ตัว');
+  await env.DB.prepare('UPDATE admin_users SET display_name = ?, updated_at = ? WHERE username = ?')
+    .bind(name, new Date().toISOString(), username).run();
+  return json({ ok: true, username, display_name: name });
+}
+
 // ---------- บัญชีพนักงาน (สร้างและจัดการโดยบัญชีลูกค้าเจ้าของร้าน) ----------
 async function ownedStaffAccount(env, who, username) {
   if (who.role === 'admin') {
@@ -848,11 +878,11 @@ async function ownedStaffAccount(env, who, username) {
 async function listStaffAccounts(env, who) {
   const usersStmt = who.role === 'admin'
     ? env.DB.prepare(
-        `SELECT username, shop_id, parent_username, created_at, locked_until
+        `SELECT username, display_name, shop_id, parent_username, created_at, locked_until
          FROM admin_users WHERE parent_username != '' ORDER BY parent_username, username`
       )
     : env.DB.prepare(
-        `SELECT username, shop_id, parent_username, created_at, locked_until
+        `SELECT username, display_name, shop_id, parent_username, created_at, locked_until
          FROM admin_users WHERE parent_username = ? ORDER BY username`
       ).bind(who.username);
   const [usersRes, linksRes] = await env.DB.batch([
@@ -874,6 +904,7 @@ async function listStaffAccounts(env, who) {
     );
     return {
       username: u.username,
+      display_name: u.display_name,
       parent_username: u.parent_username,
       shop_code: shops[0]?.code || '',
       shop_name: shops[0]?.name || '',
@@ -895,11 +926,13 @@ async function createStaffAccount(req, env, who) {
   }
   const acc = await validateAccount(env, body);
   if (acc instanceof Response) return acc;
+  const displayName = cleanDisplayName(body.display_name);
+  if (displayName === null) return fail(400, 'ชื่อที่แสดงยาวได้ไม่เกิน 40 ตัว');
   const now = new Date().toISOString();
   await env.DB.batch([
     env.DB.prepare(
-      'INSERT INTO admin_users (username, pass_hash, shop_id, parent_username, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
-    ).bind(acc.username, await hashPassword(acc.password), shops[0].id, who.username, now, now),
+      'INSERT INTO admin_users (username, pass_hash, shop_id, parent_username, display_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).bind(acc.username, await hashPassword(acc.password), shops[0].id, who.username, displayName, now, now),
     ...shops.map((s) =>
       env.DB.prepare('INSERT OR IGNORE INTO user_shops (username, shop_id, created_at) VALUES (?, ?, ?)')
         .bind(acc.username, s.id, now)
@@ -1258,6 +1291,11 @@ async function adminShifts(env, url, who) {
   const status = (url.searchParams.get('status') || '').toUpperCase();
   const staffQ = (url.searchParams.get('staff') || '').trim().toLowerCase();
   const { rows, rounds } = await loadRounds(env, scopeIds);
+  const names = staffQ ? await visibleNames(env, who) : {};
+  const matchStaff = (staff) => {
+    const u = String(staff).trim().toLowerCase();
+    return u.includes(staffQ) || (names[u] || '').toLowerCase().includes(staffQ);
+  };
 
   // กรองทั้งรอบพร้อมกัน ไม่ให้ได้มาแค่บางกะของรอบ
   const groups = new Map();
@@ -1271,7 +1309,7 @@ async function adminShifts(env, url, who) {
   let picked = [...groups.values()]
     .filter((g) => g.open || (g.day >= from && g.day <= to))
     .filter((g) => !['OPEN', 'CLOSED'].includes(status) || g.open === (status === 'OPEN'))
-    .filter((g) => String(g.staff).toLowerCase().includes(staffQ))
+    .filter((g) => matchStaff(g.staff))
     .sort((a, b) => b.open - a.open || (a.start < b.start ? 1 : -1));
   if (url.searchParams.get('role') === 'staff') picked = await onlyStaffRounds(env, picked);
   const ids = [];
@@ -1456,6 +1494,11 @@ async function route(req, env) {
         const who = await authAdmin(req, env);
         if (!who) return fail(401, 'กรุณาเข้าสู่ระบบใหม่');
         if (path === '/api/admin/me') return json({ ok: true, username: who.username, role: who.role, shop_id: who.shop_id, shop: who.shop, shops: who.shops || [] });
+        if (path === '/api/admin/names' && req.method === 'GET') return json({ ok: true, names: await visibleNames(env, who) });
+        if (path === '/api/admin/me/name' && req.method === 'POST') {
+          if (!who.username) return fail(400, 'ต้อง login ด้วย username ก่อน');
+          return setDisplayName(req, env, who.username);
+        }
         if (path === '/api/admin/logout' && req.method === 'POST') return adminLogout(env, who);
         if (path === '/api/admin/password' && req.method === 'POST') return adminChangePassword(req, env, who);
         if (path === '/api/admin/shops' && req.method === 'GET') return adminListShops(env, who);
@@ -1479,7 +1522,11 @@ async function route(req, env) {
         // จัดการบัญชีพนักงาน (เจ้าของร้านสร้าง/แก้/ลบพนักงานในร้านตัวเองได้)
         if (path === '/api/admin/staff' && req.method === 'GET') return listStaffAccounts(env, who);
         if (path === '/api/admin/staff' && req.method === 'POST') return createStaffAccount(req, env, who);
-        const stf = path.match(/^\/api\/admin\/staff\/([a-z0-9_.-]{3,32})(\/(password|shops))?$/);
+        const stf = path.match(/^\/api\/admin\/staff\/([a-z0-9_.-]{3,32})(\/(password|shops|name))?$/);
+        if (stf && stf[3] === 'name' && req.method === 'POST') {
+          if (!(await ownedStaffAccount(env, who, stf[1]))) return fail(404, 'ไม่พบบัญชีพนักงานนี้');
+          return setDisplayName(req, env, stf[1]);
+        }
         if (stf && stf[3] === 'password' && req.method === 'POST') return resetStaffPassword(req, env, who, stf[1]);
         if (stf && stf[3] === 'shops' && req.method === 'POST') return updateStaffShops(req, env, who, stf[1]);
         if (stf && !stf[2] && req.method === 'DELETE') return deleteStaffAccount(env, who, stf[1]);

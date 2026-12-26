@@ -22,6 +22,7 @@ import {
   setActiveShopStorage,
   type ActiveStoreSelection,
 } from '@/lib/api';
+import { setNames } from '@/lib/names';
 import type { MeResponse, PageId, Shop, ShopBrief, UserRole } from '@/types';
 
 const VALID_PAGES: PageId[] = ['overview', 'stock', 'sales', 'shifts', 'hours', 'staff', 'shops'];
@@ -44,6 +45,8 @@ export default function App() {
   const [meLoaded, setMeLoaded] = useState(false);
   const [page, setPage] = useState<PageId>(() => pageFromHash(getRole()));
   const [shops, setShops] = useState<Shop[]>([]);
+
+  const [, bumpNames] = useState(0);
 
   const logout = useCallback(() => {
     const token = getToken();
@@ -87,6 +90,12 @@ export default function App() {
     return d.shops;
   }, [api]);
 
+  const reloadNames = useCallback(async () => {
+    const d = await api<{ ok: true; names: Record<string, string> }>('/names');
+    setNames(d.names);
+    bumpNames((n) => n + 1);
+  }, [api]);
+
   const ensureShops = useCallback(async () => {
     if (role === 'shop') {
       if (activeShop === 'ALL') return userShops;
@@ -123,7 +132,8 @@ export default function App() {
       .catch(() => {})
       .finally(() => setMeLoaded(true));
     reloadShops().catch(() => {});
-  }, [authed, api, reloadShops]);
+    reloadNames().catch(() => {});
+  }, [authed, api, reloadShops, reloadNames]);
 
   useEffect(() => {
     const onHash = () => setPage(pageFromHash(role));
@@ -208,6 +218,7 @@ export default function App() {
             canSwitchStore={role === 'shop' && userShops.length > 1}
             onSwitchStore={handleSwitchStore}
             onLogout={logout}
+            onNameSaved={reloadNames}
           />
           <main className="mx-auto max-w-[1200px] p-3 pb-24 sm:p-5 md:pb-8">
             {page === 'overview' && (
@@ -248,6 +259,7 @@ export default function App() {
                 api={api}
                 ownerShops={userShops}
                 activeShop={activeShop === 'ALL' ? null : activeShop}
+                onNamesChanged={reloadNames}
               />
             )}
             {page === 'shops' && role === 'admin' && (

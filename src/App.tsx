@@ -13,6 +13,7 @@ import { Sidebar } from '@/components/Sidebar'
 import { StockPage } from '@/components/StockPage'
 import { UpdateBanner } from '@/components/UpdateBanner'
 import { api } from '@/lib/api'
+import { setNames } from '@/lib/names'
 import type { DesktopPage, Product, SettingsMap, Shift, SyncStatus } from '@/types'
 
 const DEFAULT_SETTINGS: SettingsMap = {
@@ -196,6 +197,7 @@ export default function App() {
     )
   }
 
+  setNames(syncStatus?.names)
   const authRequired = Boolean(syncStatus?.auth_required)
   const readOnly = authRequired || Boolean(syncStatus?.license?.read_only)
   const isStaff = syncStatus?.account_role === 'staff'

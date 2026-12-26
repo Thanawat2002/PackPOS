@@ -17,6 +17,7 @@ import {
 import { api } from '@/lib/api';
 import { int, MOVE_TYPE_TH, sortProducts, todayStr } from '@/lib/format';
 import { buildSlip } from '@/lib/slip';
+import { nameOf } from '@/lib/names';
 import type { Movement, Product, SettingsMap } from '@/types';
 
 interface StockPageProps {
@@ -48,11 +49,11 @@ export function StockPage({
   }, [canAdjust, type]);
   const [productId, setProductId] = useState('');
   const [qty, setQty] = useState('');
-  const [person, setPerson] = useState(loggedInUser || '');
+  const [person, setPerson] = useState(nameOf(loggedInUser));
 
   useEffect(() => {
     if (loggedInUser && !person) {
-      setPerson(loggedInUser);
+      setPerson(nameOf(loggedInUser));
     }
   }, [loggedInUser, person]);
   const [note, setNote] = useState('');
@@ -111,7 +112,8 @@ export function StockPage({
         type,
         product_id: productId,
         qty: parseInt(qty, 10),
-        person: person.trim(),
+        // ช่องนี้แสดงชื่อ แต่เก็บเป็น username เหมือนบิลและกะ
+        person: person.trim() === nameOf(loggedInUser) ? loggedInUser : person.trim(),
         note: note.trim(),
       });
       setQty('');
@@ -140,7 +142,7 @@ export function StockPage({
           m.qty,
           m.unit,
           m.balance_after,
-          m.person,
+          nameOf(m.person),
           m.note,
         ])
       );
@@ -396,7 +398,7 @@ export function StockPage({
                     </TableCell>
                     <TableCell className="text-right tabular-nums">{int(m.balance_after)}</TableCell>
                     <TableCell className="max-w-[200px] truncate text-muted-foreground">
-                      {[m.person, m.note].filter(Boolean).join(' · ') || '-'}
+                      {[nameOf(m.person), m.note].filter(Boolean).join(' · ') || '-'}
                     </TableCell>
                     <TableCell className="text-right">
                       {['IN', 'OUT', 'ADJUST'].includes(m.type) && (

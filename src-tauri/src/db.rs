@@ -34,6 +34,7 @@ const DEVICE_KEYS: &[&str] = &[
     "shop_label",
     "logged_in_user",
     "account_role",
+    "display_names",
     "auth_required",
     "license_json",
     "license_last_time",
@@ -1550,8 +1551,19 @@ impl Db {
             let i2 = binds.len();
             binds.push(like);
             let i3 = binds.len();
+            // บิลเก็บ username แต่ผู้ใช้เห็นชื่อที่แสดง จึงต้องค้นจากชื่อได้ด้วย
+            let needle = q.to_lowercase();
+            let users: Vec<String> = self
+                .display_names()
+                .into_iter()
+                .filter(|(_, name)| name.to_lowercase().contains(&needle))
+                .map(|(user, _)| user.to_lowercase())
+                .collect();
+            binds.push(json!(users).to_string());
+            let i4 = binds.len();
             conds.push(format!(
-                "(s.receipt_no LIKE ?{i1} OR s.staff LIKE ?{i2} OR s.note LIKE ?{i3})"
+                "(s.receipt_no LIKE ?{i1} OR s.staff LIKE ?{i2} OR s.note LIKE ?{i3}
+                  OR LOWER(TRIM(s.staff)) IN (SELECT value FROM json_each(?{i4})))"
             ));
         }
         Ok((format!("{ROUND_JOIN_SQL} WHERE {}", conds.join(" AND ")), binds))
@@ -1780,6 +1792,11 @@ impl Db {
             }
         }
         Ok(())
+    }
+
+    /// username → ชื่อที่แสดง (ได้จาก server ตอน sync)
+    pub fn display_names(&self) -> HashMap<String, String> {
+        serde_json::from_str(&self.get_local("display_names", "{}")).unwrap_or_default()
     }
 
     pub fn list_staff(&self) -> Vec<String> {
@@ -2447,7 +2464,7 @@ impl Db {
                  DELETE FROM shifts;
                  DELETE FROM shop_settings;
                  DELETE FROM outbox;
-                 DELETE FROM settings WHERE key LIKE 'cursor_%' OR key LIKE 'license_%' OR key IN ('shop_id','shop_code','shop_label','logged_in_user','account_role','token','last_sync','last_error','auth_required');",
+                 DELETE FROM settings WHERE key LIKE 'cursor_%' OR key LIKE 'license_%' OR key IN ('shop_id','shop_code','shop_label','logged_in_user','account_role','display_names','token','last_sync','last_error','auth_required');",
             )
             .map_err(|e| format!("ล้างข้อมูลสาขาเดิมไม่สำเร็จ: {e}"))?;
         Ok(())
@@ -4293,6 +4310,28 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         assert!(plan.iter().any(|p| p.contains("SEARCH rm USING AUTOMATIC")), "{plan:?}");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn bills_can_be_found_by_display_name() {
+        let (db, path) = temp_db();
+        let p = add_test_product(&db, "กล่อง", 10.0, "", 5);
+        db.set_local("logged_in_user", "staffa").unwrap();
+        db.create_sale(CreateSaleInput {
+            items: vec![CreateSaleItemInput { product_id: p, qty: 1 }],
+            payment: Some("CASH".into()),
+            paid: Some(10.0),
+            cash_amount: None,
+            transfer_amount: None,
+            discount: None,
+            note: None,
+            staff: Some("StaffA".into()),
+        })
+        .unwrap();
+        db.set_local("display_names", r#"{"staffa":"ตาล"}"#).unwrap();
+        let find = |q: &str| db.list_sales(&SalesFilter { q: Some(q.into()), ..Default::default() }).unwrap().len();
+        assert_eq!((find("ตาล"), find("staffa"), find("ไม่มี")), (1, 1, 0));
         cleanup(&path);
     }
 }

@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/table';
 import { byProduct, int, money } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { nameOf } from '@/lib/names';
 import type { ApiFn, Product, ShiftMovement, Shop, StockResponse } from '@/types';
 
 const MOVE_LABEL: Record<string, string> = {
@@ -345,7 +346,7 @@ export function StockPage({ api, shops, forcedShopId, ensureShops }: StockPagePr
                         {m.qty > 0 ? `+${int(m.qty)}` : int(m.qty)} {m.unit}
                       </TableCell>
                       <TableCell className="max-w-[200px] truncate text-xs text-muted-foreground">
-                        {[m.person, m.note].filter(Boolean).join(' · ') || '-'}
+                        {[nameOf(m.person), m.note].filter(Boolean).join(' · ') || '-'}
                       </TableCell>
                       <TableCell className="text-right">
                         {m.can_reverse !== 0 && (

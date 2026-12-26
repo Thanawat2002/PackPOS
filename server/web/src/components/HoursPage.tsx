@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { bkkDay, int, thDay } from '@/lib/format';
 import { hoursCsv, hoursText, STATE_TH } from '@/lib/hours';
+import { nameOf } from '@/lib/names';
 import type { ApiFn, HoursShift, Shop, StaffHours } from '@/types';
 
 interface HoursPageProps {
@@ -130,7 +131,7 @@ export function HoursPage({ api, shops, forcedShopId }: HoursPageProps) {
 
   function downloadCsv() {
     // \ufeff ทำให้ Excel อ่านภาษาไทยถูก
-    const url = URL.createObjectURL(new Blob(['\ufeff' + hoursCsv(staff)], { type: 'text/csv;charset=utf-8' }));
+    const url = URL.createObjectURL(new Blob(['\ufeff' + hoursCsv(staff, nameOf)], { type: 'text/csv;charset=utf-8' }));
     const a = document.createElement('a');
     a.href = url;
     a.download = `packpos-hours-${month}.csv`;
@@ -220,7 +221,7 @@ export function HoursPage({ api, shops, forcedShopId }: HoursPageProps) {
                     >
                       {open ? <ChevronDown className="h-4 w-4 shrink-0" /> : <ChevronRight className="h-4 w-4 shrink-0" />}
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate font-semibold">{p.staff || '(ไม่มีชื่อ)'}</span>
+                        <span className="block truncate font-semibold">{nameOf(p.staff) || '(ไม่มีชื่อ)'}</span>
                         <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                           ทำงาน {int(p.days)} วัน
                           {p.open > 0 && <Badge variant="off">กำลังทำงาน</Badge>}
@@ -249,7 +250,7 @@ export function HoursPage({ api, shops, forcedShopId }: HoursPageProps) {
               <DialogHeader>
                 <DialogTitle>แก้เวลาเข้า-ออกงาน</DialogTitle>
                 <DialogDescription>
-                  {editing.staff} · เวลาจริง {dt(editing.raw_opened_at)} –{' '}
+                  {nameOf(editing.staff)} · เวลาจริง {dt(editing.raw_opened_at)} –{' '}
                   {editing.raw_closed_at ? dt(editing.raw_closed_at) : 'ยังไม่ปิดกะ'}
                   {editing.last_bill_at ? ` · บิลสุดท้าย ${dt(editing.last_bill_at)}` : ' · ไม่มีบิล'}
                 </DialogDescription>
@@ -325,7 +326,7 @@ function ShiftList({ shifts, onEdit }: { shifts: HoursShift[]; onEdit: (s: Hours
                   {s.state !== 'ok' && <Badge variant={STATE_BADGE[s.state]}>{STATE_TH[s.state]}</Badge>}
                   {s.edit && (
                     <span className="text-sky-700">
-                      {skipped ? 'ไม่นับ' : 'แก้เวลา'}โดย {s.edit.edited_by}: {s.edit.reason}
+                      {skipped ? 'ไม่นับ' : 'แก้เวลา'}โดย {nameOf(s.edit.edited_by)}: {s.edit.reason}
                     </span>
                   )}
                 </div>

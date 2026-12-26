@@ -19,6 +19,7 @@ import { Select } from '@/components/ui/select';
 import { api } from '@/lib/api';
 import { mergeEdits } from '@/lib/form';
 import { PLAN_TH } from '@/lib/format';
+import { nameOf } from '@/lib/names';
 import { buildReceipt } from '@/lib/slip';
 import type { AutoBackupStatus, LicenseStatus, SettingsMap, Shift, VatMode } from '@/types';
 
@@ -506,7 +507,7 @@ export function SettingsPage({
           {username && (
             <CardDescription className="flex flex-wrap items-center gap-2 pt-0.5">
               <span>
-                บัญชีที่เข้าสู่ระบบปัจจุบัน: <b className="text-foreground">{username}</b>
+                บัญชีที่เข้าสู่ระบบปัจจุบัน: <b className="text-foreground">{nameOf(username)}</b>
               </span>
               <Badge variant={isStaff ? 'off' : 'warn'}>{roleLabel}</Badge>
               {activeShift && (

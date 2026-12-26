@@ -151,6 +151,7 @@ CREATE TABLE IF NOT EXISTS admin_users (
   username TEXT PRIMARY KEY,
   pass_hash TEXT NOT NULL,          -- pbkdf2$<iter>$<salt hex>$<hash hex>
   shop_id TEXT,                     -- ว่าง = แอดมินระบบ, มีค่า = บัญชีลูกค้า/พนักงาน (ใช้ร่วมกับ user_shops)
+  display_name TEXT NOT NULL DEFAULT '', -- ชื่อที่แสดง (ว่าง = ใช้ username)
   parent_username TEXT NOT NULL DEFAULT '', -- ว่าง = แอดมินหรือเจ้าของร้าน, มีค่า = พนักงานที่สร้างโดยเจ้าของร้านนั้น
   allow_branch_switch INTEGER NOT NULL DEFAULT 0, -- 0 = ล็อกเครื่องผูกสาขาเดียว, 1 = อนุญาตให้สลับสาขาบนเครื่องเดิมได้
   failed_count INTEGER NOT NULL DEFAULT 0,

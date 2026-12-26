@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/table';
 import { addDays, bkkDay, bkkNow, int, money, ROUND_DAY_HINT, thDay } from '@/lib/format';
 import { groupRounds, isLongShift, isSwapped, spansOverDay, type Round } from '@/lib/rounds';
+import { nameOf } from '@/lib/names';
 import { cn } from '@/lib/utils';
 import type { ApiFn, Sale, SaleItem, Shift, ShiftMovement, Shop } from '@/types';
 
@@ -413,7 +414,7 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
                       {r.shifts.length > 1 && (
                         <TableRow className="bg-emerald-50/60">
                           <TableCell>
-                            <div className="font-bold">{r.staff || '-'}</div>
+                            <div className="font-bold">{nameOf(r.staff) || '-'}</div>
                             <div className="text-xs text-muted-foreground">
                               รวมทั้งรอบ {int(r.shifts.length)} กะ
                             </div>
@@ -437,7 +438,7 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
                       {r.shifts.map((sh) => (
                         <TableRow key={sh.id}>
                           <TableCell className={cn(r.shifts.length > 1 && 'pl-8')}>
-                            <div className="font-bold">{sh.staff || '-'}</div>
+                            <div className="font-bold">{nameOf(sh.staff) || '-'}</div>
                             <div className="text-xs text-muted-foreground">
                               {shopName(sh)} · เครื่อง #{sh.device_no}
                             </div>
@@ -509,7 +510,7 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
             <div className="space-y-4">
               <DialogHeader className="mb-0">
                 <DialogTitle className="flex flex-wrap items-center gap-2 text-xl">
-                  <span>สรุปการทำงาน · {selectedShift.staff}</span>
+                  <span>สรุปการทำงาน · {nameOf(selectedShift.staff)}</span>
                   <Badge variant={selectedShift.status === 'OPEN' ? 'ok' : 'off'}>
                     {selectedShift.status === 'OPEN' ? 'กำลังทำงาน' : 'ออกงานแล้ว'}
                   </Badge>
@@ -737,7 +738,7 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
                             {m.qty > 0 ? `+${int(m.qty)}` : int(m.qty)} {m.unit}
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground">
-                            {[m.person, m.note].filter(Boolean).join(' · ') || '-'}
+                            {[nameOf(m.person), m.note].filter(Boolean).join(' · ') || '-'}
                           </TableCell>
                         </TableRow>
                       ))}

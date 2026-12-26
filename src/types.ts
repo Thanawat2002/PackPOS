@@ -171,6 +171,7 @@ export interface SyncStatus {
   last_sync: string;
   error: string;
   username: string;
+  names?: Record<string, string>;
   account_role: string;
   auth_required: boolean;
   shop: ShopInfo | null;

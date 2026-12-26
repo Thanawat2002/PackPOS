@@ -1,4 +1,5 @@
 import { r2 } from '@/lib/format';
+import { nameOf } from '@/lib/names';
 import type { DailyReportData, Movement, Sale, SettingsMap, Shift } from '@/types';
 
 const TITLE: Record<string, string> = {
@@ -160,7 +161,7 @@ export function buildReceipt(sale: Sale, settings: SettingsMap, reprint = false)
     [
       row('เลขที่', `#${sale.receipt_no}`),
       row('วันที่', fmtDate(sale.created_at)),
-      sale.staff ? row('พนักงาน', sale.staff) : null,
+      sale.staff ? row('พนักงาน', nameOf(sale.staff)) : null,
     ],
     body
   );
@@ -173,7 +174,7 @@ export function buildSlip(m: Movement, settings: SettingsMap, reprint = false) {
     row(m.type === 'ADJUST' ? 'ปรับ' : 'จำนวน', `${sign}${m.qty} ${m.unit}`),
     row('คงเหลือ', `${m.balance_after} ${m.unit}`, 'b'),
     m.person
-      ? row(m.type === 'IN' ? 'ผู้รับ' : m.type === 'OUT' ? 'ผู้เบิก' : 'ผู้นับ', m.person)
+      ? row(m.type === 'IN' ? 'ผู้รับ' : m.type === 'OUT' ? 'ผู้เบิก' : 'ผู้นับ', nameOf(m.person))
       : '',
   ]
     .filter(Boolean)
@@ -201,7 +202,7 @@ export function buildDailySummary(
     .map((r) => {
       const time = r.started_at ? `${at(r.started_at)} - ${r.ended_at ? at(r.ended_at) : 'กำลังทำงาน'}` : '';
       return `
-      <tr><td colspan="2" class="item-name">${esc(r.staff || 'บิลที่ไม่อยู่ในรอบ')}</td></tr>
+      <tr><td colspan="2" class="item-name">${esc(nameOf(r.staff) || 'บิลที่ไม่อยู่ในรอบ')}</td></tr>
       ${time ? `<tr><td colspan="2" class="small">${time}</td></tr>` : ''}
       <tr><td class="item-qty">${r.bills} บิล</td><td class="r">${money(r.total)}</td></tr>`;
     })
@@ -272,7 +273,7 @@ export function buildShiftReport(shift: Shift, settings: SettingsMap) {
     { ...settings, footer: '' },
     'ใบสรุปปิดกะ',
     [
-      row('พนักงาน', shift.staff || '-'),
+      row('พนักงาน', nameOf(shift.staff) || '-'),
       row('เครื่องที่', `#${shift.device_no || 1}`),
       row('เปิดกะ', fmtDate(shift.opened_at)),
       shift.closed_at ? row('ปิดกะ', fmtDate(shift.closed_at)) : '',

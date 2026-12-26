@@ -15,18 +15,18 @@ const cell = (v: string | number): string => {
   return `"${(/^[=+\-@\t\r]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`;
 };
 
-export function hoursCsv(staff: StaffHours[]): string {
+export function hoursCsv(staff: StaffHours[], nameOf: (username: string) => string = (u) => u): string {
   const rows: (string | number)[][] = [
-    ['พนักงาน', 'วันที่', 'สาขา', 'เข้า', 'ออก', 'ชั่วโมง', 'สถานะ', 'เหตุผลที่แก้เวลา'],
+    ['พนักงาน', 'ชื่อผู้ใช้', 'วันที่', 'สาขา', 'เข้า', 'ออก', 'ชั่วโมง', 'สถานะ', 'เหตุผลที่แก้เวลา'],
   ];
   for (const p of staff) {
     for (const s of p.shifts) {
       rows.push([
-        p.staff, s.day, s.shop_name || '', s.opened_at, s.closed_at || '',
+        nameOf(p.staff), p.staff, s.day, s.shop_name || '', s.opened_at, s.closed_at || '',
         (s.seconds / 3600).toFixed(2), STATE_TH[s.state], s.edit?.reason || '',
       ]);
     }
-    rows.push([p.staff, `รวม ${p.days} วัน`, '', '', '', (p.seconds / 3600).toFixed(2), p.review ? `ต้องตรวจสอบ ${p.review} กะ` : '', '']);
+    rows.push([nameOf(p.staff), p.staff, `รวม ${p.days} วัน`, '', '', '', (p.seconds / 3600).toFixed(2), p.review ? `ต้องตรวจสอบ ${p.review} กะ` : '', '']);
   }
   return rows.map((r) => r.map(cell).join(',')).join('\r\n');
 }
