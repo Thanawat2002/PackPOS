@@ -1,6 +1,6 @@
 [package]
 name = "packpos"
-version = "2.0.10"
+version = "2.0.11"
 description = "PackPOS — โปรแกรมสต๊อกและขายหน้าร้าน"
 authors = ["Thanawat"]
 edition = "2021"
