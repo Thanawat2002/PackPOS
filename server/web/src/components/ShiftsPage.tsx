@@ -391,7 +391,10 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
                           <TableCell className="whitespace-nowrap text-xs">
                             <div className="font-semibold">ยอดของวันที่ {thDay(r.day)}</div>
                             <div className="text-muted-foreground">
-                              {fmtDt(r.started_at)} – {r.ended_at ? fmtDt(r.ended_at) : 'กำลังทำงาน'}
+                              เข้า: {fmtDt(r.started_at)}
+                            </div>
+                            <div className="text-muted-foreground">
+                              ออก: {r.ended_at ? fmtDt(r.ended_at) : 'กำลังทำงาน'}
                             </div>
                           </TableCell>
                           <SalesCell total={r.total} cash={r.cash} transfer={r.transfer} bills={r.bills} voids={r.voids} />
@@ -444,7 +447,7 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
                               {sh.status === 'OPEN' ? 'กำลังทำงาน' : 'ออกงานแล้ว'}
                             </Badge>
                             {sh.status === 'OPEN' && isLongShift(sh.opened_at, bkkNow()) && (
-                              <div className="mt-1 text-[11px] font-medium text-amber-700">
+                              <div className="mt-1 max-w-[110px] whitespace-normal text-[11px] font-medium text-amber-700">
                                 เปิดนานเกิน 16 ชม. อาจลืมสรุปยอด
                               </div>
                             )}

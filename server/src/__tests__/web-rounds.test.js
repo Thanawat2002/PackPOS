@@ -41,6 +41,14 @@ describe('groupRounds', () => {
     expect(r).toMatchObject({ ended_at: null, missingCash: 2, cashDiff: null });
   });
 
+  test('กะว่างที่ระบบเปิดและปิดเองไม่นับว่ากรอกไม่ครบ', () => {
+    const empty = {
+      ...sh2, id: 'sh9', opened_at: '2026-12-26 08:19:00', closed_at: '2026-12-26 08:30:00', cash_sales: 0, transfer_sales: 0,
+      total_sales: 0, bill_count: 0, actual_cash: null, cash_diff: null, actual_transfer: null,
+    };
+    expect(groupRounds([{ ...sh2, actual_transfer: 200 }, empty])[0]).toMatchObject({ missingCash: 0, missingTransfer: 0, cashDiff: -70, transferDiff: 70 });
+  });
+
   test('คงลำดับรอบตามที่ server ส่งมา', () => {
     const other = { ...sh2, id: 'sh3', round_id: 'sh3', round_started_at: '2026-12-26 08:19:14' };
     expect(groupRounds([other, sh2, sh1]).map((r) => r.id)).toEqual(['sh3', 'sh1']);

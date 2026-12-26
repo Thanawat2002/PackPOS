@@ -25,6 +25,11 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
 const sum = (list: Shift[], pick: (s: Shift) => number | null | undefined) =>
   r2(list.reduce((n, s) => n + (Number(pick(s)) || 0), 0));
 
+// แอปเปิดกะให้เองหลัง sync จึงมีกะว่างที่ไม่มีเงินให้นับ
+const isEmpty = (s: Shift) => !s.bill_count && !s.void_count && !s.total_sales;
+const notCounted = (s: Shift, counted: number | null | undefined) =>
+  s.status === 'OPEN' || (counted == null && !isEmpty(s));
+
 /** รวมกะที่ server จัดเป็นรอบเดียวกัน โดยคงลำดับรอบตามที่ได้รับ */
 export function groupRounds(shifts: Shift[]): Round[] {
   const groups = new Map<string, Shift[]>();
@@ -34,8 +39,8 @@ export function groupRounds(shifts: Shift[]): Round[] {
     const last = list[list.length - 1];
     const transfer = sum(list, (s) => s.transfer_sales);
     const countedTransfer = sum(list, (s) => s.actual_transfer);
-    const missingCash = list.filter((s) => s.status === 'OPEN' || s.actual_cash == null).length;
-    const missingTransfer = list.filter((s) => s.status === 'OPEN' || s.actual_transfer == null).length;
+    const missingCash = list.filter((s) => notCounted(s, s.actual_cash)).length;
+    const missingTransfer = list.filter((s) => notCounted(s, s.actual_transfer)).length;
     return {
       id: list[0].round_id,
       day: list[0].round_day,
