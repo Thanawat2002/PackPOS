@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS shifts (
   void_count INTEGER NOT NULL DEFAULT 0,
   expected_cash REAL NOT NULL DEFAULT 0,
   actual_cash REAL,
+  actual_transfer REAL, -- เงินโอนที่ตรวจได้ตอนปิดกะ (NULL = ไม่ได้กรอก)
   cash_diff REAL,
   note TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL,

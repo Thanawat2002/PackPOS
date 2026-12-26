@@ -25,7 +25,7 @@ const TABLES = {
     cols: [
       'id', 'shop_id', 'device_no', 'staff', 'status', 'opened_at', 'closed_at',
       'opening_cash', 'cash_sales', 'transfer_sales', 'total_sales', 'discount_total',
-      'bill_count', 'void_count', 'expected_cash', 'actual_cash', 'cash_diff', 'note', 'updated_at',
+      'bill_count', 'void_count', 'expected_cash', 'actual_cash', 'actual_transfer', 'cash_diff', 'note', 'updated_at',
     ],
   },
   sale_items: {
@@ -148,7 +148,7 @@ async function touchShop(req, env, shop) {
  * - lww: แทนที่เมื่อ updated_at ใหม่กว่า และต้องเป็นแถวของร้านเดียวกัน
  * - append: มีอยู่แล้วไม่แตะ
  */
-const COL_DEFAULT_SQL = { discount: '0', note: "''", barcode: "''", category: "''", image: "''", shift_id: "''", void_shift_id: "''", cash_amount: '0', transfer_amount: '0' };
+const COL_DEFAULT_SQL = { discount: '0', note: "''", barcode: "''", category: "''", image: "''", shift_id: "''", void_shift_id: "''", cash_amount: '0', transfer_amount: '0', actual_transfer: 'NULL' };
 const NEXT_SEQ = `(SELECT v FROM counter WHERE k = 'seq') * ${SEQ_SPAN}`;
 
 // ?1 = แถว (JSON), ?2 = shop_id, ?3 = ลำดับของแถวแรกในชุดนี้ (seq ต้องไม่ซ้ำเมื่อแบ่งหลายชุด)
