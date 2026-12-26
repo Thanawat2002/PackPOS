@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { confirm } from '@tauri-apps/plugin-dialog';
 import { createImageLoader } from '@/lib/images';
 import type {
+  AutoBackupStatus,
   DailyReportData,
   LicenseStatus,
   Movement,
@@ -128,5 +129,6 @@ export const api = {
     return invoke<string | null>('db_backup', { defaultName: `packpos-backup-${stamp}.db` });
   },
 
+  autoBackupStatus: () => invoke<AutoBackupStatus>('auto_backup_status'),
   restoreDb: () => invoke<string | null>('db_restore'),
 };

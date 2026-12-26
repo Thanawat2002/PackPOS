@@ -1,3 +1,4 @@
+mod backup;
 mod db;
 mod license;
 mod printer;
@@ -7,7 +8,7 @@ mod sync;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
@@ -24,6 +25,8 @@ use sync::{ConnectInput, ConnectResult, LoginCreds, SyncStatus};
 struct AppState {
     db: Arc<Mutex<Db>>,
     sync_lock: Arc<tokio::sync::Mutex<()>>,
+    /// ข้อผิดพลาดล่าสุดของการสำรองอัตโนมัติ (ว่าง = ปกติ)
+    backup_error: Arc<Mutex<String>>,
 }
 
 /// เลือกโฟลเดอร์ฐานข้อมูล:
@@ -660,13 +663,51 @@ fn db_backup(
     Ok(Some(dest.display().to_string()))
 }
 
+/// สำรองวันละครั้ง ข้ามเมื่อยังไม่ได้เข้าสู่ระบบ เพราะฐานข้อมูลว่างจะไปแทนที่ไฟล์ที่มีข้อมูล
+async fn daily_backup(db: &Arc<Mutex<Db>>) -> Result<(), String> {
+    let (path, cfg) = {
+        let guard = db.lock().map_err(|_| "DB lock error")?;
+        (guard.path.clone(), guard.get_sync_config())
+    };
+    if cfg.shop_id.is_empty() {
+        return Ok(());
+    }
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    tauri::async_runtime::spawn_blocking(move || backup::run_daily(&path, &cfg.shop_code, &today))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|_| ())
+}
+
+#[derive(Serialize)]
+struct AutoBackupStatus {
+    #[serde(flatten)]
+    info: backup::BackupInfo,
+    error: String,
+}
+
+#[tauri::command(async)]
+fn auto_backup_status(state: State<'_, AppState>) -> Result<AutoBackupStatus, String> {
+    let info = {
+        let guard = state.db.lock().map_err(|_| "DB lock error")?;
+        backup::info(&guard.path, &guard.get_sync_config().shop_code)
+    };
+    let error = state.backup_error.lock().map_err(|_| "lock error")?.clone();
+    Ok(AutoBackupStatus { info, error })
+}
+
 #[tauri::command]
 async fn db_restore(
     state: State<'_, AppState>,
     window: WebviewWindow,
     app: AppHandle,
 ) -> Result<Option<String>, String> {
-    let Some(file) = file_dialog(&window, "SQLite", "db").blocking_pick_file() else {
+    let mut dialog = file_dialog(&window, "SQLite", "db");
+    let dir = backup::backup_dir(&state.db.lock().map_err(|_| "DB lock error")?.path);
+    if dir.is_dir() {
+        dialog = dialog.set_directory(dir);
+    }
+    let Some(file) = dialog.blocking_pick_file() else {
         return Ok(None);
     };
     let src = chosen_path(file)?;
@@ -696,20 +737,33 @@ pub fn run() {
             let database = Db::open(db_path)?;
             let db_arc = Arc::new(Mutex::new(database));
             let sync_lock = Arc::new(tokio::sync::Mutex::new(()));
+            let backup_error = Arc::new(Mutex::new(String::new()));
 
             app.manage(AppState {
                 db: db_arc.clone(),
                 sync_lock: sync_lock.clone(),
+                backup_error: backup_error.clone(),
             });
 
             // Background sync loop (every 30s)
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(2)).await;
+                let mut backup_after = Instant::now();
                 loop {
                     {
                         let _g = sync_lock.lock().await;
                         sync::sync_now(&db_arc, &handle).await;
+                        if Instant::now() >= backup_after {
+                            let result = daily_backup(&db_arc).await;
+                            if result.is_err() {
+                                // เช่นดิสก์เต็ม ไม่ต้องลองซ้ำทุก 30 วินาที
+                                backup_after = Instant::now() + Duration::from_secs(3600);
+                            }
+                            if let Ok(mut e) = backup_error.lock() {
+                                *e = result.err().unwrap_or_default();
+                            }
+                        }
                     }
                     tokio::time::sleep(Duration::from_secs(30)).await;
                 }
@@ -760,6 +814,7 @@ pub fn run() {
             print_html,
             save_csv,
             db_backup,
+            auto_backup_status,
             db_restore,
             app_version,
         ])

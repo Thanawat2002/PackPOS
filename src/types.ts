@@ -178,6 +178,13 @@ export interface SyncStatus {
   changed: boolean;
 }
 
+export interface AutoBackupStatus {
+  dir: string;
+  latest: string | null;
+  count: number;
+  error: string;
+}
+
 export interface SyncConfigView {
   device_no: string;
   shop_code: string;
