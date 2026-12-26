@@ -128,6 +128,18 @@ CREATE TABLE IF NOT EXISTS sale_items (
 CREATE INDEX IF NOT EXISTS idx_sale_items_seq ON sale_items(shop_id, seq);
 CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id);
 
+-- ต้นทุนต่อหน่วย มีผลตั้งแต่ effective_from (เจ้าของเห็นบนเว็บเท่านั้น ไม่ sync ลงเครื่อง)
+CREATE TABLE IF NOT EXISTS product_costs (
+  product_id TEXT NOT NULL,
+  effective_from TEXT NOT NULL,     -- YYYY-MM-DD
+  shop_id TEXT NOT NULL,
+  cost REAL NOT NULL,
+  edited_by TEXT NOT NULL,
+  edited_at TEXT NOT NULL,
+  PRIMARY KEY (product_id, effective_from)
+);
+CREATE INDEX IF NOT EXISTS idx_product_costs_shop ON product_costs(shop_id);
+
 CREATE TABLE IF NOT EXISTS movements (
   id TEXT PRIMARY KEY,
   shop_id TEXT NOT NULL,

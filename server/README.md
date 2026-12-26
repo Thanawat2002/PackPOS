@@ -64,11 +64,14 @@ bunx wrangler d1 execute packpos --remote --file=db/migrations/013-refund-shift-
 bunx wrangler d1 execute packpos --remote --file=db/migrations/014-shift-actual-transfer.sql
 bunx wrangler d1 execute packpos --remote --file=db/migrations/015-shift-time-edits.sql
 bunx wrangler d1 execute packpos --remote --file=db/migrations/016-display-name.sql
+bunx wrangler d1 execute packpos --remote --file=db/migrations/018-product-costs.sql
 ```
 
 **`013` ต้องรันก่อน deploy Worker รุ่น 2.0.9 และ `014` ต้องรันก่อน deploy Worker รุ่นที่นับยอดตามรอบทำงาน** ไม่งั้น push/pull ของทุกร้านจะล้ม
 
 **`015` และ `016` ต้องรันก่อน deploy Worker รุ่นที่มีหน้าชั่วโมงและชื่อที่แสดง** ไม่งั้น pull ของทุกร้าน หน้าชั่วโมง และการลบสาขาจะล้ม
+
+**`018` ต้องรันก่อน deploy Worker รุ่นที่มีหน้ากำไร** ไม่งั้นหน้ากำไรและการลบสาขาจะล้ม (`017` เป็นของระบบเงินเข้า-ออกลิ้นชัก อยู่คนละ branch)
 
 รันเฉพาะไฟล์ที่ฐานข้อมูลนั้นยังไม่เคยรัน ตรวจคอลัมน์ที่มีอยู่ก่อนด้วย:
 

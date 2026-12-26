@@ -12,17 +12,9 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { RelTimeBadge } from '@/components/StatusBadges';
-import { addDays, int, money, rangeDays, thDay, ROUND_DAY_HINT } from '@/lib/format';
+import { addDays, int, money, rangeDays, thDay, RANGES, ROUND_DAY_HINT } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { ApiFn, DailyRow, RangeId, Shop, SummaryResponse } from '@/types';
-
-const RANGES: { id: RangeId; label: string }[] = [
-  { id: 'today', label: 'วันนี้' },
-  { id: 'yesterday', label: 'เมื่อวาน' },
-  { id: '7', label: '7 วัน' },
-  { id: '30', label: '30 วัน' },
-  { id: 'month', label: 'เดือนนี้' },
-];
 
 function DailyChart({
   rows,

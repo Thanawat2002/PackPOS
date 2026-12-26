@@ -7,6 +7,7 @@
 //         Bearer <session token จาก /api/admin/login> หรือ <ADMIN_TOKEN> → หน้าเจ้าของ (/api/admin/*)
 
 import { MAX_SHIFT_SECONDS, secondsBetween, staffHours } from './hours.js';
+import { buildProfit, profitRowsSql } from './profit.js';
 import { assignRounds, BILL_DAY_SQL, ROUND_JOIN_SQL, roundMapJson } from './rounds.js';
 
 // ต้องตรงกับ COLUMNS / SYNC_TABLES ฝั่งโปรแกรม (db.js)
@@ -998,6 +999,7 @@ async function adminDeleteShop(env, code) {
     env.DB.prepare('DELETE FROM shift_time_edits WHERE shop_id = ?').bind(shop.id),
     env.DB.prepare('DELETE FROM movements WHERE shop_id = ?').bind(shop.id),
     env.DB.prepare('DELETE FROM products WHERE shop_id = ?').bind(shop.id),
+    env.DB.prepare('DELETE FROM product_costs WHERE shop_id = ?').bind(shop.id),
     env.DB.prepare('DELETE FROM shop_settings WHERE shop_id = ?').bind(shop.id),
     env.DB.prepare('DELETE FROM devices WHERE shop_id = ?').bind(shop.id),
     env.DB.prepare('DELETE FROM user_shops WHERE shop_id = ?').bind(shop.id),
@@ -1164,6 +1166,60 @@ async function adminStock(env, url, who) {
     env.DB.prepare(`SELECT shop_id, product_id, SUM(qty) AS qty FROM movements WHERE 1 = 1${sf.sql} GROUP BY shop_id, product_id`).bind(...sf.args),
   ]);
   return json({ ok: true, products: products.results, stock: stock.results });
+}
+
+// ต้นทุนส่งให้หน้าเว็บเจ้าของเท่านั้น ห้ามเพิ่มใน TABLES เพราะจะ sync ไปเครื่องพนักงาน
+async function adminProfit(env, url, who) {
+  const { from, to } = range(url);
+  const scopeIds = resolveScopeIds(who, url.searchParams.get('shop'));
+  const sf = inClause('s.shop_id', scopeIds);
+  const sfCost = inClause('shop_id', scopeIds);
+  const map = roundMapJson((await loadRounds(env, scopeIds)).rounds, addDays(from, -1), addDays(to, 1));
+  const [rows, costs] = await env.DB.batch([
+    env.DB.prepare(profitRowsSql(BILL_RANGE_SQL + sf.sql)).bind(map, ...billRangeArgs(from, to), ...sf.args),
+    env.DB.prepare(`SELECT product_id, effective_from, cost FROM product_costs WHERE 1 = 1${sfCost.sql}`).bind(...sfCost.args),
+  ]);
+  return json({ ok: true, from, to, ...buildProfit(rows.results, costs.results) });
+}
+
+async function adminListCosts(env, url, who) {
+  const sf = inClause('shop_id', resolveScopeIds(who, url.searchParams.get('shop')));
+  const [products, costs] = await env.DB.batch([
+    env.DB.prepare(`SELECT id, shop_id, name, size, unit, price, min_qty, active, sort_order FROM products WHERE active >= 0${sf.sql}`).bind(...sf.args),
+    env.DB.prepare(`SELECT product_id, effective_from, cost, edited_by FROM product_costs WHERE 1 = 1${sf.sql} ORDER BY effective_from DESC`).bind(...sf.args),
+  ]);
+  return json({ ok: true, products: products.results, costs: costs.results });
+}
+
+async function adminSaveCosts(req, env, who) {
+  const body = await req.json().catch(() => ({}));
+  const from = String(body?.effective_from || '');
+  const items = Array.isArray(body?.items) ? body.items : [];
+  if (!validLocalTime(`${from} 00:00:00`)) return fail(400, 'วันที่เริ่มใช้ไม่ถูกต้อง');
+  if (!items.length || items.length > 1000) return fail(400, 'ใส่ต้นทุนได้ครั้งละ 1–1,000 รายการ');
+  if (items.some((i) => typeof i?.cost !== 'number' || !(i.cost >= 0 && i.cost <= 10_000_000))) return fail(400, 'ต้นทุนต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป');
+  const ids = [...new Set(items.map((i) => String(i.product_id || '')))];
+  if (ids.length !== items.length) return fail(400, 'มีสินค้าซ้ำในรายการ');
+  const { results: found } = await env.DB.prepare('SELECT id, shop_id FROM products WHERE active >= 0 AND id IN (SELECT value FROM json_each(?))')
+    .bind(JSON.stringify(ids)).all();
+  if (found.length !== ids.length || (who.allowedShopIds && found.some((p) => !who.allowedShopIds.has(p.shop_id)))) {
+    return fail(403, 'มีสินค้าที่ไม่พบหรือไม่มีสิทธิ์แก้ต้นทุน');
+  }
+  await env.DB.prepare(
+    `INSERT INTO product_costs (product_id, effective_from, shop_id, cost, edited_by, edited_at)
+     SELECT p.id, ?, p.shop_id, json_extract(j.value, '$.cost'), ?, ?
+     FROM json_each(?) j JOIN products p ON p.id = json_extract(j.value, '$.product_id') WHERE true
+     ON CONFLICT(product_id, effective_from) DO UPDATE SET cost = excluded.cost, edited_by = excluded.edited_by, edited_at = excluded.edited_at`
+  ).bind(from, who.username || 'admin', new Date().toISOString(), JSON.stringify(items)).run();
+  return json({ ok: true, saved: items.length });
+}
+
+async function adminDeleteCost(env, productId, from, who) {
+  const c = await env.DB.prepare('SELECT shop_id FROM product_costs WHERE product_id = ? AND effective_from = ?').bind(productId, from).first();
+  if (!c) return fail(404, 'ไม่พบต้นทุนนี้');
+  if (who.allowedShopIds && !who.allowedShopIds.has(c.shop_id)) return fail(403, 'ไม่มีสิทธิ์ลบต้นทุนนี้');
+  await env.DB.prepare('DELETE FROM product_costs WHERE product_id = ? AND effective_from = ?').bind(productId, from).run();
+  return json({ ok: true });
 }
 
 async function adminDeleteProduct(env, id, who) {
@@ -1504,6 +1560,11 @@ async function route(req, env) {
         if (path === '/api/admin/shops' && req.method === 'GET') return adminListShops(env, who);
         if (req.method === 'GET' && path === '/api/admin/summary') return adminSummary(env, url, who);
         if (req.method === 'GET' && path === '/api/admin/stock') return adminStock(env, url, who);
+        if (req.method === 'GET' && path === '/api/admin/profit') return adminProfit(env, url, who);
+        if (req.method === 'GET' && path === '/api/admin/costs') return adminListCosts(env, url, who);
+        if (req.method === 'POST' && path === '/api/admin/costs') return adminSaveCosts(req, env, who);
+        const dc = path.match(/^\/api\/admin\/costs\/([A-Za-z0-9-]+)\/(\d{4}-\d{2}-\d{2})$/);
+        if (dc && req.method === 'DELETE') return adminDeleteCost(env, dc[1], dc[2], who);
         const dp = path.match(/^\/api\/admin\/products\/([A-Za-z0-9-]+)$/);
         if (dp && req.method === 'DELETE') return adminDeleteProduct(env, dp[1], who);
         if (req.method === 'GET' && path === '/api/admin/movements') return adminListMovements(env, url, who);

@@ -4,6 +4,7 @@ import { Header } from '@/components/Header';
 import { HoursPage } from '@/components/HoursPage';
 import { LoginView } from '@/components/LoginView';
 import { OverviewPage } from '@/components/OverviewPage';
+import { ProfitPage } from '@/components/ProfitPage';
 import { SalesPage } from '@/components/SalesPage';
 import { ShiftsPage } from '@/components/ShiftsPage';
 import { ShopsPage } from '@/components/ShopsPage';
@@ -25,7 +26,7 @@ import {
 import { setNames } from '@/lib/names';
 import type { MeResponse, PageId, Shop, ShopBrief, UserRole } from '@/types';
 
-const VALID_PAGES: PageId[] = ['overview', 'stock', 'sales', 'shifts', 'hours', 'staff', 'shops'];
+const VALID_PAGES: PageId[] = ['overview', 'stock', 'sales', 'profit', 'shifts', 'hours', 'staff', 'shops'];
 
 function pageFromHash(role: UserRole): PageId {
   const h = window.location.hash.slice(1) as PageId;
@@ -245,6 +246,7 @@ export default function App() {
                 ensureShops={ensureShops}
               />
             )}
+            {page === 'profit' && <ProfitPage key={forcedShopId} api={api} shops={scopedShops} forcedShopId={forcedShopId} />}
             {page === 'shifts' && (
               <ShiftsPage
                 api={api}

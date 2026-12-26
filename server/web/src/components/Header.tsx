@@ -9,6 +9,7 @@ import {
   ReceiptText,
   Store,
   Timer,
+  TrendingUp,
   Users,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -26,11 +27,12 @@ import { nameOf } from '@/lib/names';
 import { cn } from '@/lib/utils';
 import type { PageId, UserRole } from '@/types';
 
-const NAV_ITEMS: { id: PageId; label: string; icon: typeof BarChart3; roles?: UserRole[] }[] = [
+const NAV_ITEMS: { id: PageId; label: string; short?: string; icon: typeof BarChart3; roles?: UserRole[] }[] = [
   { id: 'overview', label: 'ภาพรวม', icon: BarChart3 },
   { id: 'stock', label: 'สต๊อก', icon: Boxes },
   { id: 'sales', label: 'บิล', icon: ReceiptText },
-  { id: 'shifts', label: 'เข้า-ออกงาน', icon: ArrowLeftRight },
+  { id: 'profit', label: 'กำไร', icon: TrendingUp },
+  { id: 'shifts', label: 'เข้า-ออกงาน', short: 'เข้า-ออก', icon: ArrowLeftRight },
   { id: 'hours', label: 'ชั่วโมง', icon: Timer },
   { id: 'staff', label: 'พนักงาน', icon: Users, roles: ['shop'] },
   { id: 'shops', label: 'สาขา', icon: Store, roles: ['admin'] },
@@ -225,7 +227,7 @@ export function Header({
           className="grid px-1 py-1"
           style={{ gridTemplateColumns: `repeat(${visibleNav.length}, minmax(0, 1fr))` }}
         >
-          {visibleNav.map(({ id, label, icon: Icon }) => {
+          {visibleNav.map(({ id, label, short, icon: Icon }) => {
             const active = page === id;
             return (
               <button
@@ -244,7 +246,7 @@ export function Header({
                 >
                   <Icon className="h-[18px] w-[18px]" />
                 </div>
-                <span className={cn(active && 'font-semibold')}>{label}</span>
+                <span className={cn('whitespace-nowrap', active && 'font-semibold')}>{short || label}</span>
               </button>
             );
           })}
