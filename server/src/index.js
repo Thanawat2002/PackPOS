@@ -1085,12 +1085,11 @@ function range(url) {
   return { from, to };
 }
 
-// กะทั้งหมดที่บิลในช่วงนี้อาจสังกัด: บิลย้อนถึงต้นรอบได้ 24 ชม. และเผื่ออีก 7 วันเพื่อหาว่ารอบเริ่มที่กะไหน
-async function loadRounds(env, scopeIds, from, to) {
+// ต้องอ่านทุกกะ: ร้านที่ใช้บัญชีเดียวทำต่อกันไม่ขาด จุดเริ่มรอบจะเลื่อนถ้าเริ่มอ่านจากกลางทาง ทำให้บิลซ้ำหรือหาย
+async function loadRounds(env, scopeIds) {
   const sf = inClause('shop_id', scopeIds);
   const { results } = await env.DB.prepare(`SELECT id, shop_id, device_no, staff, status, opened_at, closed_at
-      FROM shifts WHERE (opened_at >= ? AND opened_at < ? OR status = 'OPEN')${sf.sql}`)
-    .bind(addDays(from, -8), addDays(to, 2), ...sf.args).all();
+      FROM shifts WHERE 1 = 1${sf.sql}`).bind(...sf.args).all();
   return { rows: results, rounds: assignRounds(results) };
 }
 // กรองหยาบด้วย created_at ก่อนเพื่อให้ใช้ index ได้ แล้วจึงกรองด้วยวันของบิล
@@ -1103,7 +1102,7 @@ async function adminSummary(env, url, who) {
   const scopeIds = resolveScopeIds(who, url.searchParams.get('shop'));
   const sfShop = inClause('id', scopeIds);
   const sf = inClause('s.shop_id', scopeIds);
-  const map = roundMapJson((await loadRounds(env, scopeIds, chartFrom, to)).rounds);
+  const map = roundMapJson((await loadRounds(env, scopeIds)).rounds, addDays(chartFrom, -1), addDays(to, 1));
   const [shops, daily, top] = await env.DB.batch([
     env.DB.prepare(`SELECT id, code, name, created_at, last_seen FROM shops WHERE 1 = 1${sfShop.sql} ORDER BY code`).bind(...sfShop.args),
     env.DB.prepare(`SELECT s.shop_id, ${BILL_DAY_SQL} AS day,
@@ -1221,7 +1220,7 @@ async function adminSales(env, url, who) {
   const { from, to } = range(url);
   const scopeIds = resolveScopeIds(who, url.searchParams.get('shop'));
   const sf = inClause('s.shop_id', scopeIds);
-  const map = roundMapJson((await loadRounds(env, scopeIds, from, to)).rounds);
+  const map = roundMapJson((await loadRounds(env, scopeIds)).rounds, addDays(from, -1), addDays(to, 1));
   const status = url.searchParams.get('status') || '';
   const st = ['PAID', 'VOID'].includes(status) ? { sql: ' AND s.status = ?', args: [status] } : { sql: '', args: [] };
   const { results } = await env.DB.prepare(`SELECT s.id, s.shop_id, s.receipt_no, s.total, s.discount, s.note, s.paid, s.change, s.payment, s.cash_amount, s.transfer_amount, s.status, s.void_reason, s.voided_at, s.staff, s.created_at
@@ -1244,7 +1243,7 @@ async function adminShifts(env, url, who) {
   const scopeIds = resolveScopeIds(who, url.searchParams.get('shop'));
   const status = (url.searchParams.get('status') || '').toUpperCase();
   const staffQ = (url.searchParams.get('staff') || '').trim().toLowerCase();
-  const { rows, rounds } = await loadRounds(env, scopeIds, from, to);
+  const { rows, rounds } = await loadRounds(env, scopeIds);
 
   // กรองทั้งรอบพร้อมกัน ไม่ให้ได้มาแค่บางกะของรอบ
   const groups = new Map();

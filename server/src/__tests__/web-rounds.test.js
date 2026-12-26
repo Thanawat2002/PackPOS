@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { groupRounds, isLongShift, isSwapped } from '../../web/src/lib/rounds';
+import { groupRounds, isLongShift, isSwapped, spansOverDay } from '../../web/src/lib/rounds';
 
 const R = { round_id: 'sh1', round_started_at: '2026-12-25 22:55:53', round_day: '2026-12-25' };
 const sh1 = {
@@ -47,6 +47,19 @@ describe('groupRounds', () => {
       total_sales: 0, bill_count: 0, actual_cash: null, cash_diff: null, actual_transfer: null,
     };
     expect(groupRounds([{ ...sh2, actual_transfer: 200 }, empty])[0]).toMatchObject({ missingCash: 0, missingTransfer: 0, cashDiff: -70, transferDiff: 70 });
+  });
+
+  test('กะว่างที่ไม่ได้กรอกไม่ขึ้นว่าตรงยอด', () => {
+    const empty = { ...sh2, cash_sales: 0, transfer_sales: 0, total_sales: 0, bill_count: 0, actual_cash: null, cash_diff: null, actual_transfer: null };
+    expect(groupRounds([empty])[0]).toMatchObject({ missingCash: 0, missingTransfer: 0, cashDiff: null, transferDiff: null });
+  });
+
+  test('รอบที่ยาวเกิน 24 ชม. มีบิลที่นับเป็นวันอื่นได้', () => {
+    const [closed] = groupRounds([sh1, sh2]);
+    expect(spansOverDay(closed, '2027-01-01 00:00:00')).toBe(false);
+    const [open] = groupRounds([{ ...sh1, status: 'OPEN', closed_at: null }]);
+    expect(spansOverDay(open, '2026-12-26 22:55:53')).toBe(false);
+    expect(spansOverDay(open, '2026-12-26 22:55:54')).toBe(true);
   });
 
   test('คงลำดับรอบตามที่ server ส่งมา', () => {

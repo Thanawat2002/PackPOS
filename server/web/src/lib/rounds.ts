@@ -12,7 +12,7 @@ export interface Round {
   transfer: number;
   bills: number;
   voids: number;
-  /** จำนวนกะที่ยังไม่ได้กรอก ถ้ามากกว่า 0 ส่วนต่างรวมเป็น null */
+  /** จำนวนกะที่ยังไม่ได้กรอก ถ้ามากกว่า 0 หรือไม่มีกะไหนกรอกเลย ส่วนต่างรวมเป็น null */
   missingCash: number;
   missingTransfer: number;
   countedCash: number;
@@ -58,8 +58,8 @@ export function groupRounds(shifts: Shift[]): Round[] {
       countedCash: sum(list, (s) => s.actual_cash),
       countedTransfer,
       // cash_diff หักเงินทอนตั้งต้นของแต่ละกะแล้ว
-      cashDiff: missingCash ? null : sum(list, (s) => s.cash_diff),
-      transferDiff: missingTransfer ? null : r2(countedTransfer - transfer),
+      cashDiff: missingCash || list.every((s) => s.actual_cash == null) ? null : sum(list, (s) => s.cash_diff),
+      transferDiff: missingTransfer || list.every((s) => s.actual_transfer == null) ? null : r2(countedTransfer - transfer),
     };
   });
 }
@@ -74,3 +74,7 @@ const ms = (s: string) => Date.parse(`${s.replace(' ', 'T')}Z`);
 /** เวลาทั้งสองเป็นเวลาท้องถิ่นของร้าน "YYYY-MM-DD HH:MM:SS" */
 export const isLongShift = (openedAt: string, now: string): boolean =>
   ms(now) - ms(openedAt) > LONG_SHIFT_MS;
+
+/** รอบที่ยาวเกิน 24 ชม. (ลืมสรุปยอด) บิลหลังจากนั้นถูกนับเป็นวันที่ของบิลเอง ยอดในแถวจึงไม่ใช่ของวันเดียว */
+export const spansOverDay = (r: Round, now: string): boolean =>
+  ms(r.ended_at || now) - ms(r.started_at) > 24 * 3600_000;

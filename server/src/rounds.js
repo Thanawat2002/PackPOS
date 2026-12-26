@@ -27,12 +27,16 @@ export function assignRounds(shifts) {
   return out;
 }
 
-export const roundMapJson = (rounds) =>
-  JSON.stringify([...rounds].map(([id, r]) => ({ id, r: r.round_id, s: r.round_started_at })));
+// เอาเฉพาะรอบที่เริ่มในช่วง [from, to] ผู้เรียกต้องเผื่อวันก่อนหน้าไว้ เพราะบิลหลังเที่ยงคืนอาจเป็นของรอบเมื่อวาน
+export const roundMapJson = (rounds, from, to) =>
+  JSON.stringify([...rounds]
+    .filter(([, r]) => r.round_day >= from && r.round_day <= to)
+    .map(([id, r]) => ({ id, s: r.round_started_at })));
 
 // ใช้คู่กัน: s = sales, ผูก roundMapJson() กับ ? ของ ROUND_JOIN_SQL
+// ต้องมีทั้ง CAST และ LIMIT -1 ไม่งั้น SQLite ไม่สร้าง index ให้ และไล่อ่านทุกกะซ้ำต่อหนึ่งบิล
 export const ROUND_JOIN_SQL = `LEFT JOIN (
-  SELECT json_extract(value, '$.id') AS id, json_extract(value, '$.s') AS s FROM json_each(?)
+  SELECT CAST(json_extract(value, '$.id') AS TEXT) AS id, json_extract(value, '$.s') AS s FROM json_each(?) LIMIT -1
 ) rm ON rm.id = s.shift_id`;
 
 // บิลที่ขายเกิน 24 ชม. หลังรอบเริ่ม (ลืมปิดกะ) ใช้วันที่ของบิล ไม่งั้นยอดวันนี้จะไปอยู่วันเก่า

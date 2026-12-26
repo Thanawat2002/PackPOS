@@ -22,7 +22,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { addDays, bkkDay, bkkNow, int, money, ROUND_DAY_HINT, thDay } from '@/lib/format';
-import { groupRounds, isLongShift, isSwapped, type Round } from '@/lib/rounds';
+import { groupRounds, isLongShift, isSwapped, spansOverDay, type Round } from '@/lib/rounds';
 import { cn } from '@/lib/utils';
 import type { ApiFn, Sale, SaleItem, Shift, ShiftMovement, Shop } from '@/types';
 
@@ -56,8 +56,10 @@ function CountedLine({ label, counted, diff, missing, of }: {
   return (
     <div className="flex items-center justify-end gap-1.5">
       <span className="text-muted-foreground">{label}</span>
-      {missing < of && <span className="font-medium">{money(counted)}</span>}
-      {diff == null ? (
+      {missing < of && (diff != null || missing > 0) && <span className="font-medium">{money(counted)}</span>}
+      {diff == null && !missing ? (
+        <span className="text-muted-foreground">-</span>
+      ) : diff == null ? (
         <span className="text-amber-700">
           {of === 1 ? 'ไม่ได้กรอก' : `กรอกไม่ครบ ${int(missing)} กะ`}
         </span>
@@ -83,6 +85,18 @@ function CountedLines({ round: r }: { round: Round }) {
         <div className="text-[11px] text-sky-700">ยอดรวมตรง อาจเลือกวิธีจ่ายสลับกัน</div>
       )}
     </div>
+  );
+}
+
+function RoundDay({ round: r }: { round: Round }) {
+  if (!spansOverDay(r, bkkNow())) return <div className="font-semibold">ยอดของวันที่ {thDay(r.day)}</div>;
+  return (
+    <>
+      <div className="font-semibold">เริ่มวันที่ {thDay(r.day)}</div>
+      <div className="max-w-[180px] whitespace-normal text-[11px] text-amber-700">
+        เปิดเกิน 24 ชม. บิลหลังจากนั้นนับเป็นยอดของวันที่ขาย
+      </div>
+    </>
   );
 }
 
@@ -389,7 +403,7 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
                             </div>
                           </TableCell>
                           <TableCell className="whitespace-nowrap text-xs">
-                            <div className="font-semibold">ยอดของวันที่ {thDay(r.day)}</div>
+                            <RoundDay round={r} />
                             <div className="text-muted-foreground">
                               เข้า: {fmtDt(r.started_at)}
                             </div>
@@ -419,7 +433,7 @@ export function ShiftsPage({ api, shops, forcedShopId, ensureShops }: ShiftsPage
                           </TableCell>
                           <TableCell className="whitespace-nowrap text-xs">
                             {r.shifts.length === 1 && (
-                              <div className="font-semibold">ยอดของวันที่ {thDay(r.day)}</div>
+                              <RoundDay round={r} />
                             )}
                             <div>เข้า: {fmtDt(sh.opened_at)}</div>
                             <div className="text-muted-foreground">

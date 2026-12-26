@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import cases from '../../../shared/round-cases.json';
 import worker from '../index.js';
-import { assignRounds } from '../rounds.js';
+import { assignRounds, ROUND_JOIN_SQL } from '../rounds.js';
 import { createD1, readSql } from './d1.js';
 
 const ADMIN = 'test-admin-token';
@@ -151,6 +151,31 @@ describe('รายงานนับตามรอบทำงาน', () => {
     expect((await get(`shifts?from=${D25}&to=${D25}`)).shifts.map((s) => s.id)).toEqual(['sh3', 'sh2', 'sh1']);
     expect((await get(`shifts?from=${D26}&to=${D26}&status=CLOSED`)).shifts).toEqual([]);
     expect((await get(`shifts?from=${D25}&to=${D26}&staff=STAFFA`)).shifts.map((s) => s.id)).toEqual(['sh2', 'sh1']);
+  });
+
+  test('บัญชีเดียวทำต่อกันหลายสัปดาห์: บิลอยู่วันเดียวเสมอ ไม่ว่าจะเลือกช่วงไหน', async () => {
+    const at = (min) => new Date(Date.UTC(2026, 9, 1) + min * 60_000).toISOString().slice(0, 19).replace('T', ' ');
+    const opens = Array.from({ length: 90 }, (_, i) => 360 + i * 480 + (((i * i * 11) % 101) % 21) - 10);
+    await push(owner, {
+      shifts: opens.map((m, i) => shift({
+        id: `c${i}`, device_no: 9, staff: 'shared', opened_at: at(m), closed_at: at((opens[i + 1] ?? m + 480) - 1),
+      })),
+      sales: opens.flatMap((m, i) => [sale(`x${i}`, 1, at(m + 5), `c${i}`), sale(`y${i}`, 1, at(m + 400), `c${i}`)]),
+    });
+    const seen = new Map();
+    for (let d = 0; d < 32; d++) {
+      const day = at(d * 1440).slice(0, 10);
+      const { sales } = await get(`sales?from=${day}&to=${day}`);
+      for (const s of sales) seen.set(s.id, (seen.get(s.id) || 0) + 1);
+      expect((await summary(day)).total).toBe(sales.length);
+    }
+    expect([...seen].filter(([, n]) => n !== 1)).toEqual([]);
+    expect(seen.size).toBe(180);
+  });
+
+  test('จับคู่บิลกับรอบด้วย index ไม่ไล่อ่านทุกกะต่อหนึ่งบิล', () => {
+    const plan = db.query(`EXPLAIN QUERY PLAN SELECT rm.s FROM sales s ${ROUND_JOIN_SQL}`).all('[]').map((r) => r.detail).join('|');
+    expect(plan).toContain('SEARCH rm USING AUTOMATIC');
   });
 
   test('รอบที่ทำต่ออยู่นับเป็นกำลังทำงานทั้งรอบ', async () => {

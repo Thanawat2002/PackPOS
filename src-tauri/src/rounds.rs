@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{Duration, NaiveDateTime};
+use chrono::{Duration, NaiveDate, NaiveDateTime};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -19,6 +19,13 @@ pub struct RoundShift {
     pub staff: String,
     pub opened_at: String,
     pub closed_at: Option<String>,
+}
+
+impl RoundShift {
+    /// ยังเปิดอยู่ หรือเพิ่งปิดไม่เกินช่วงที่ยังนับต่อเป็นรอบเดิมได้
+    pub fn in_progress(&self, now: &str) -> bool {
+        self.closed_at.as_deref().is_none_or(|c| elapsed(c, now).is_some_and(|d| d <= Duration::hours(MAX_GAP_HOURS)))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -69,17 +76,25 @@ pub fn assign_rounds(shifts: &[RoundShift]) -> HashMap<String, RoundInfo> {
     out
 }
 
-pub fn round_map_json(rounds: &HashMap<String, RoundInfo>) -> String {
+/// เอาเฉพาะรอบที่บิลในช่วง `from..=to` อาจสังกัด เผื่อหนึ่งวันสองข้างเพราะบิลหลังเที่ยงคืนอาจเป็นของรอบเมื่อวาน
+pub fn round_map_json(rounds: &HashMap<String, RoundInfo>, from: Option<&str>, to: Option<&str>) -> String {
+    let shift = |d: Option<&str>, n: i64| {
+        let day = NaiveDate::parse_from_str(d?, "%Y-%m-%d").ok()?;
+        Some((day + Duration::days(n)).to_string())
+    };
+    let (min, max) = (shift(from, -1), shift(to, 1));
     let list: Vec<_> = rounds
         .iter()
+        .filter(|(_, r)| min.as_deref().is_none_or(|d| r.day() >= d) && max.as_deref().is_none_or(|d| r.day() <= d))
         .map(|(id, r)| json!({ "id": id, "r": r.round_id, "s": r.started_at }))
         .collect();
     serde_json::Value::Array(list).to_string()
 }
 
 /// ใช้กับ `sales s` โดย `?2` = `round_map_json()`
+/// ต้องมีทั้ง CAST และ LIMIT -1 ไม่งั้น SQLite ไม่สร้าง index ให้ และไล่อ่านทุกกะซ้ำต่อหนึ่งบิล
 pub const ROUND_JOIN_SQL: &str = "LEFT JOIN (
-    SELECT json_extract(value,'$.id') AS id, json_extract(value,'$.r') AS r, json_extract(value,'$.s') AS s FROM json_each(?2)
+    SELECT CAST(json_extract(value,'$.id') AS TEXT) AS id, json_extract(value,'$.r') AS r, json_extract(value,'$.s') AS s FROM json_each(?2) LIMIT -1
   ) rm ON rm.id = s.shift_id";
 
 pub const BILL_IN_ROUND_SQL: &str = "(rm.s IS NOT NULL AND s.created_at < datetime(rm.s, '+24 hours'))";

@@ -1491,23 +1491,19 @@ impl Db {
         Ok(Some(sale))
     }
 
-    /// กะที่บิลในช่วงนี้อาจสังกัด: บิลย้อนถึงต้นรอบได้ 24 ชม. และเผื่ออีก 7 วันเพื่อหาว่ารอบเริ่มที่กะไหน
+    /// ต้องอ่านทุกกะ: ร้านที่ใช้บัญชีเดียวทำต่อกันไม่ขาด จุดเริ่มรอบจะเลื่อนถ้าเริ่มอ่านจากกลางทาง ทำให้บิลซ้ำหรือหาย
     fn load_rounds(
         &self,
-        from: Option<&str>,
-        to: Option<&str>,
     ) -> Result<(Vec<RoundShift>, HashMap<String, RoundInfo>), String> {
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT id,shop_id,device_no,staff,opened_at,closed_at FROM shifts
-                 WHERE shop_id = ?1 AND (status = 'OPEN' OR
-                   ((?2 IS NULL OR opened_at >= date(?2,'-8 days')) AND (?3 IS NULL OR opened_at < date(?3,'+2 days'))))
-                 ORDER BY opened_at, id",
+                 WHERE shop_id = ?1 ORDER BY opened_at, id",
             )
             .map_err(|e| e.to_string())?;
         let shifts = stmt
-            .query_map(params![self.shop_id(), from, to], |r| {
+            .query_map(params![self.shop_id()], |r| {
                 Ok(RoundShift {
                     id: r.get(0)?,
                     shop_id: r.get(1)?,
@@ -1530,7 +1526,7 @@ impl Db {
         let to = f.to.as_deref().filter(|s| !s.is_empty());
         let day = bill_day_sql();
         let mut conds = vec!["s.shop_id = ?1".to_string()];
-        let mut binds = vec![self.shop_id(), round_map_json(&self.load_rounds(from, to)?.1)];
+        let mut binds = vec![self.shop_id(), round_map_json(&self.load_rounds()?.1, from, to)];
         // กรองหยาบด้วย created_at ก่อนเพื่อให้ใช้ index ได้
         if let Some(from) = from {
             binds.push(from.to_string());
@@ -1629,9 +1625,7 @@ impl Db {
 
     /// ยอดแต่ละรอบในช่วงที่เลือก (เฉพาะบิลที่ชำระแล้ว) บิลที่ไม่ได้นับตามรอบรวมเป็นแถวที่ `staff` ว่าง
     pub fn round_summary(&self, f: &SalesFilter) -> Result<Vec<RoundSummary>, String> {
-        let from = f.from.as_deref().filter(|s| !s.is_empty());
-        let to = f.to.as_deref().filter(|s| !s.is_empty());
-        let (shifts, rounds) = self.load_rounds(from, to)?;
+        let (shifts, rounds) = self.load_rounds()?;
         let (w_sql, binds) = self.sales_where(f)?;
         let sql = format!(
             "SELECT CASE WHEN {BILL_IN_ROUND_SQL} THEN rm.r END AS rid, COUNT(*), SUM(s.total)
@@ -1668,18 +1662,17 @@ impl Db {
         Ok(out)
     }
 
-    /// วันที่ที่หน้าประวัติบิลควรเปิดมาเจอ: วันของรอบที่กำลังทำอยู่ ไม่มีรอบใช้วันนี้
+    /// วันที่ที่หน้าประวัติบิลควรเปิดมาเจอ: วันของรอบที่กำลังทำอยู่หรือเพิ่งสรุปยอดไป ไม่มีรอบใช้วันนี้
     pub fn business_day(&self) -> Result<String, String> {
         self.business_day_at(&now_local())
     }
 
     fn business_day_at(&self, now: &str) -> Result<String, String> {
         let today = now.get(..10).unwrap_or(now);
-        let Some(sh) = self.get_active_shift()? else {
-            return Ok(today.to_string());
-        };
-        let (_, rounds) = self.load_rounds(Some(today), Some(today))?;
-        Ok(match rounds.get(&sh.id) {
+        let device_no = self.get_local("device_no", "1").parse::<i64>().unwrap_or(1);
+        let (shifts, rounds) = self.load_rounds()?;
+        let current = shifts.iter().rev().find(|s| s.device_no == device_no).filter(|s| s.in_progress(now));
+        Ok(match current.and_then(|s| rounds.get(&s.id)) {
             Some(r) if r.covers(now) => r.day().to_string(),
             _ => today.to_string(),
         })
@@ -4252,11 +4245,54 @@ mod tests {
         assert_eq!(db.business_day_at("2026-12-26 01:00:00").unwrap(), "2026-12-26");
         db.set_local("device_no", "3").unwrap();
         put_shift(&db, "sh1", "staffa", 3, "2026-12-25 22:55:53", Some("2026-12-26 01:44:35"));
-        assert_eq!(db.business_day_at("2026-12-26 01:46:00").unwrap(), "2026-12-26");
+        // เพิ่งสรุปยอดหลังเที่ยงคืน เปิดประวัติบิลต้องยังเห็นรอบที่เพิ่งจบ
+        assert_eq!(db.business_day_at("2026-12-26 01:46:00").unwrap(), "2026-12-25");
+        assert_eq!(db.business_day_at("2026-12-26 03:44:35").unwrap(), "2026-12-25");
+        assert_eq!(db.business_day_at("2026-12-26 03:44:36").unwrap(), "2026-12-26");
         put_shift(&db, "sh2", "staffa", 3, "2026-12-26 01:49:25", None);
         assert_eq!(db.business_day_at("2026-12-26 03:00:00").unwrap(), "2026-12-25");
         assert_eq!(db.business_day_at("2026-12-26 22:55:52").unwrap(), "2026-12-25");
         assert_eq!(db.business_day_at("2026-12-26 22:55:53").unwrap(), "2026-12-26");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn long_chain_of_one_account_never_counts_a_bill_twice() {
+        let (db, path) = temp_db();
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
+        let at = |min: i64| (start + chrono::Duration::minutes(min)).format("%Y-%m-%d %H:%M:%S").to_string();
+        let opens: Vec<i64> = (0..90).map(|i| 360 + i * 480 + i * i * 11 % 101 % 21 - 10).collect();
+        for (i, m) in opens.iter().enumerate() {
+            let id = format!("c{i}");
+            let end = opens.get(i + 1).copied().unwrap_or(m + 480) - 1;
+            put_shift(&db, &id, "shared", 9, &at(*m), Some(&at(end)));
+            put_sale(&db, &format!("x{i}"), 1.0, &at(m + 5), &id);
+            put_sale(&db, &format!("y{i}"), 1.0, &at(m + 400), &id);
+        }
+        let mut seen: HashMap<String, i32> = HashMap::new();
+        for d in 0..32 {
+            let day = Some(at(d * 1440)[..10].to_string());
+            let f = SalesFilter { from: day.clone(), to: day, status: None, q: None };
+            for s in db.list_sales(&f).unwrap() {
+                *seen.entry(s.id).or_default() += 1;
+            }
+        }
+        assert_eq!(seen.len(), 180);
+        assert!(seen.values().all(|n| *n == 1), "{seen:?}");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn round_join_uses_an_index() {
+        let (db, path) = temp_db();
+        let (w_sql, binds) = db.sales_where(&SalesFilter::default()).unwrap();
+        let mut stmt = db.conn.prepare(&format!("EXPLAIN QUERY PLAN SELECT s.id, rm.s FROM sales s {w_sql}")).unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(rusqlite::params_from_iter(binds.iter()), |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(plan.iter().any(|p| p.contains("SEARCH rm USING AUTOMATIC")), "{plan:?}");
         cleanup(&path);
     }
 }
