@@ -9,7 +9,6 @@ use serde_json::json;
 
 const MAX_GAP_HOURS: i64 = 2;
 const MAX_ROUND_HOURS: i64 = 16;
-const BILL_WINDOW_HOURS: i64 = 24;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RoundShift {
@@ -21,13 +20,6 @@ pub struct RoundShift {
     pub closed_at: Option<String>,
 }
 
-impl RoundShift {
-    /// ยังเปิดอยู่ หรือเพิ่งปิดไม่เกินช่วงที่ยังนับต่อเป็นรอบเดิมได้
-    pub fn in_progress(&self, now: &str) -> bool {
-        self.closed_at.as_deref().is_none_or(|c| elapsed(c, now).is_some_and(|d| d <= Duration::hours(MAX_GAP_HOURS)))
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct RoundInfo {
     pub round_id: String,
@@ -37,11 +29,6 @@ pub struct RoundInfo {
 impl RoundInfo {
     pub fn day(&self) -> &str {
         self.started_at.get(..10).unwrap_or(&self.started_at)
-    }
-
-    /// บิลที่ขายเวลานี้ยังนับเป็นยอดของรอบหรือไม่ (ต้องตรงกับ `BILL_IN_ROUND_SQL`)
-    pub fn covers(&self, at: &str) -> bool {
-        elapsed(&self.started_at, at).is_some_and(|d| d < Duration::hours(BILL_WINDOW_HOURS))
     }
 }
 

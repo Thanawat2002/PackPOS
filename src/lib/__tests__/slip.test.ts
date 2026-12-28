@@ -138,25 +138,17 @@ describe('buildReceipt', () => {
 
     const dailyHtml = buildDailySummary(
       {
-        from: '2026-12-25',
-        to: '2026-12-25',
+        shift: { id: 's1', staff: 'staffa', device_no: 3, opened_at: '2026-12-25 22:55:53', closed_at: '2026-12-26 08:18:29', bills: 5 },
         summary: { bills: 5, total: 200, discount: 10, cash: 120, transfer: 80, voided: 1 },
         items: [{ name: 'Coke', size: '500 มล.', unit: 'ขวด', qty: 10, subtotal: 200 }],
-        rounds: [
-          { staff: 'staffa', device_no: 3, started_at: '2026-12-25 22:55:53', ended_at: '2026-12-26 08:18:29', bills: 65, total: 4097 },
-          { staff: 'staffb', device_no: 3, started_at: '2026-12-26 08:19:14', ended_at: null, bills: 2, total: 160 },
-          { staff: '', device_no: 0, started_at: '', ended_at: null, bills: 1, total: 35 },
-        ],
         printed_at: '2026-12-25 20:00:00',
       },
       baseSettings
     );
     expect(dailyHtml).toContain('สรุปยอดขาย');
     expect(dailyHtml).toContain('staffa');
-    expect(dailyHtml).toContain('25/12 22:55 - 26/12 08:18');
-    expect(dailyHtml).toContain('4,097.00');
-    expect(dailyHtml).toContain('26/12 08:19 - กำลังทำงาน');
-    expect(dailyHtml).toContain('บิลที่ไม่อยู่ในรอบ');
+    expect(dailyHtml).toContain('25/12/2026 22:55');
+    expect(dailyHtml).toContain('26/12/2026 08:18');
     expect(dailyHtml).toContain('120.00');
     expect(dailyHtml).toContain('80.00');
 

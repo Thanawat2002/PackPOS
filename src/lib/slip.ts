@@ -1,6 +1,6 @@
 import { r2 } from '@/lib/format';
 import { nameOf } from '@/lib/names';
-import type { DailyReportData, Movement, Sale, SettingsMap, Shift } from '@/types';
+import type { DailyReportData, HistoryShift, Movement, Sale, SettingsMap, Shift } from '@/types';
 
 const TITLE: Record<string, string> = {
   IN: 'ใบรับเข้า',
@@ -193,21 +193,10 @@ export function buildSlip(m: Movement, settings: SettingsMap, reprint = false) {
 }
 
 export function buildDailySummary(
-  report: DailyReportData & { from?: string; to?: string },
+  report: DailyReportData & { shift: HistoryShift },
   settings: SettingsMap
 ) {
-  const { from, to, summary, items, rounds, printed_at } = report;
-  const at = (s: string) => `${s.slice(8, 10)}/${s.slice(5, 7)} ${s.slice(11, 16)}`;
-  const roundRows = (rounds || [])
-    .map((r) => {
-      const time = r.started_at ? `${at(r.started_at)} - ${r.ended_at ? at(r.ended_at) : 'กำลังทำงาน'}` : '';
-      return `
-      <tr><td colspan="2" class="item-name">${esc(nameOf(r.staff) || 'บิลที่ไม่อยู่ในรอบ')}</td></tr>
-      ${time ? `<tr><td colspan="2" class="small">${time}</td></tr>` : ''}
-      <tr><td class="item-qty">${r.bills} บิล</td><td class="r">${money(r.total)}</td></tr>`;
-    })
-    .join('');
-  const period = from === to ? fmtDay(from) : `${fmtDay(from)} - ${fmtDay(to)}`;
+  const { shift, summary, items, printed_at } = report;
   const itemRows = (items || [])
     .map(
       (it) => `
@@ -224,13 +213,21 @@ export function buildDailySummary(
       ${row('ยอดขายรวม', money(summary.total || 0), 'total')}
       ${Number(summary.voided) > 0 ? row('บิลยกเลิก', `${summary.voided} บิล`) : ''}
     </table>
-    ${roundRows ? `<hr><div class="b small">ยอดตามรอบทำงาน</div><table>${roundRows}</table>` : ''}
     ${itemRows ? `<hr><div class="b small">สรุปรายการขาย</div><table>${itemRows}</table>` : ''}
     <hr>`;
   return page(
     { ...settings, footer: '' },
     'สรุปยอดขาย',
-    [row('ช่วงวันที่', period), row('พิมพ์เมื่อ', fmtDate(printed_at))],
+    [
+      ...(shift.id
+        ? [
+            row('พนักงาน', nameOf(shift.staff) || '-'),
+            row('เปิดกะ', fmtDate(shift.opened_at)),
+            row('ปิดกะ', shift.closed_at ? fmtDate(shift.closed_at) : 'ยังไม่ปิด'),
+          ]
+        : [row('บิลที่ไม่มีกะ', fmtDay(shift.opened_at))]),
+      row('พิมพ์เมื่อ', fmtDate(printed_at)),
+    ],
     body
   );
 }
