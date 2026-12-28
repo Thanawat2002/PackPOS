@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::rounds::{
-    assign_rounds, bill_day_sql, round_map_json, RoundInfo, RoundShift, BILL_IN_ROUND_SQL,
+    assign_rounds, bill_day_sql, round_map_json, RoundInfo, RoundShift,
     ROUND_JOIN_SQL,
 };
 
@@ -355,8 +355,13 @@ pub struct CreateSaleInput {
     pub staff: Option<String>,
 }
 
+/// บิล `s` ที่ไม่มีกะในเครื่องนี้ (บิลจากแอปรุ่นก่อนมีระบบกะ)
+const NO_SHIFT_SQL: &str = "NOT EXISTS (SELECT 1 FROM shifts x WHERE x.id = s.shift_id)";
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct SalesFilter {
+    /// บิลของกะเดียว (ไม่สนช่วงวัน) ถ้าเป็นค่าว่าง = บิลที่ไม่มีกะในช่วงวันที่เลือก
+    pub shift_id: Option<String>,
     pub from: Option<String>,
     pub to: Option<String>,
     pub status: Option<String>,
@@ -382,14 +387,21 @@ pub struct SalesItemSummaryRow {
     pub subtotal: f64,
 }
 
+/// กะที่เลือกดูได้ในหน้าประวัติบิล (`id` ว่าง = บิลที่ไม่มีกะของวันนั้น)
 #[derive(Debug, Clone, Serialize)]
-pub struct RoundSummary {
+pub struct HistoryShift {
+    pub id: String,
     pub staff: String,
     pub device_no: i64,
-    pub started_at: String,
-    pub ended_at: Option<String>,
+    pub opened_at: String,
+    pub closed_at: Option<String>,
     pub bills: i64,
-    pub total: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HistoryDay {
+    pub day: String,
+    pub shifts: Vec<HistoryShift>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1568,13 +1580,104 @@ impl Db {
         Ok((shifts, rounds))
     }
 
+    /// พนักงานเห็นเฉพาะบิลของกะที่เปิดอยู่บนเครื่องนี้ ไม่ว่าหน้าจอจะขออะไรมา
+    pub fn visible_sales_filter(&self, f: SalesFilter) -> Result<SalesFilter, String> {
+        if !self.is_staff() {
+            return Ok(f);
+        }
+        let active = self.get_active_shift()?.map(|s| s.id);
+        Ok(SalesFilter { shift_id: Some(active.unwrap_or_else(|| "-".into())), from: None, to: None, ..f })
+    }
+
+    /// กะของวันที่เลือก (ตามวันที่เปิดกะ ล่าสุดก่อน) ไม่ระบุวัน = วันของกะที่หน้าประวัติบิลควรเปิดมาเจอ
+    /// ซึ่งอยู่ตัวแรกเสมอ: กะที่เปิดอยู่ในเครื่องนี้ ถ้ายังไม่มีบิลใช้กะล่าสุดของร้านที่มีบิล
+    pub fn history_shifts(&self, day: Option<&str>) -> Result<HistoryDay, String> {
+        let sid = self.shop_id();
+        let active = self.get_active_shift()?.map(|s| s.id).unwrap_or_default();
+        let query = |cond: &str, arg: &str| -> Result<Vec<HistoryShift>, String> {
+            let sql = format!(
+                "SELECT * FROM (
+                   SELECT sh.id, sh.staff, sh.device_no, sh.opened_at, sh.closed_at,
+                          (SELECT COUNT(*) FROM sales s WHERE s.shift_id = sh.id AND s.shop_id = sh.shop_id) AS bills
+                   FROM shifts sh WHERE sh.shop_id = ?1
+                 ) WHERE {cond} ORDER BY opened_at DESC, id"
+            );
+            let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![sid, arg], |r| {
+                    Ok(HistoryShift {
+                        id: r.get(0)?,
+                        staff: r.get(1)?,
+                        device_no: r.get(2)?,
+                        opened_at: r.get(3)?,
+                        closed_at: r.get(4)?,
+                        bills: r.get(5)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())
+        };
+        let day_of = |s: &HistoryShift| s.opened_at.get(..10).unwrap_or_default().to_string();
+
+        let current = query("id = ?2", &active)?.into_iter().next();
+        if self.is_staff() {
+            let day = current.as_ref().map_or_else(|| now_local()[..10].to_string(), day_of);
+            return Ok(HistoryDay { day, shifts: current.into_iter().collect() });
+        }
+        let first = match (day, current) {
+            (Some(_), _) => None,
+            (None, Some(sh)) if sh.bills > 0 => Some(sh),
+            (None, current) => query("bills > 0 AND id != ?2", "")?.into_iter().next().or(current),
+        };
+        let day = match (day, &first) {
+            (Some(d), _) => d.to_string(),
+            (None, Some(sh)) => day_of(sh),
+            (None, None) => now_local()[..10].to_string(),
+        };
+        // เจ้าของที่เปิดแอปดูเฉยๆ ก็มีกะ จึงซ่อนกะที่ไม่มีบิล ยกเว้นกะของเครื่องนี้
+        let mut shifts = query("substr(opened_at, 1, 10) = ?2", &day)?;
+        shifts.retain(|s| s.bills > 0 || s.id == active);
+        if let Some(first) = first {
+            shifts.sort_by_key(|s| s.id != first.id);
+        }
+        let orphans: i64 = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM sales s WHERE s.shop_id = ?1 AND s.created_at >= ?2
+                     AND s.created_at < date(?2, '+1 day') AND {NO_SHIFT_SQL}"
+                ),
+                params![sid, day],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if orphans > 0 {
+            shifts.push(HistoryShift {
+                id: String::new(),
+                staff: String::new(),
+                device_no: 0,
+                opened_at: day.clone(),
+                closed_at: None,
+                bills: orphans,
+            });
+        }
+        Ok(HistoryDay { day, shifts })
+    }
+
     /// JOIN + WHERE ของ `sales s` ตามวันของรอบทำงาน (ไม่ใช่วันตามปฏิทิน)
     fn sales_where(&self, f: &SalesFilter) -> Result<(String, Vec<String>), String> {
-        let from = f.from.as_deref().filter(|s| !s.is_empty());
-        let to = f.to.as_deref().filter(|s| !s.is_empty());
+        let one_shift = f.shift_id.as_deref().filter(|s| !s.is_empty());
+        let from = f.from.as_deref().filter(|s| !s.is_empty() && one_shift.is_none());
+        let to = f.to.as_deref().filter(|s| !s.is_empty() && one_shift.is_none());
         let day = bill_day_sql();
         let mut conds = vec!["s.shop_id = ?1".to_string()];
         let mut binds = vec![self.shop_id(), round_map_json(&self.load_rounds()?.1, from, to)];
+        if let Some(id) = one_shift {
+            binds.push(id.to_string());
+            conds.push(format!("s.shift_id = ?{}", binds.len()));
+        } else if f.shift_id.is_some() {
+            conds.push(NO_SHIFT_SQL.to_string());
+        }
         // กรองหยาบด้วย created_at ก่อนเพื่อให้ใช้ index ได้
         if let Some(from) = from {
             binds.push(from.to_string());
@@ -1682,72 +1785,11 @@ impl Db {
             .map_err(|e| e.to_string())
     }
 
-    /// ยอดแต่ละรอบในช่วงที่เลือก (เฉพาะบิลที่ชำระแล้ว) บิลที่ไม่ได้นับตามรอบรวมเป็นแถวที่ `staff` ว่าง
-    pub fn round_summary(&self, f: &SalesFilter) -> Result<Vec<RoundSummary>, String> {
-        let (shifts, rounds) = self.load_rounds()?;
-        let (w_sql, binds) = self.sales_where(f)?;
-        let sql = format!(
-            "SELECT CASE WHEN {BILL_IN_ROUND_SQL} THEN rm.r END AS rid, COUNT(*), SUM(s.total)
-             FROM sales s {w_sql} AND s.status = 'PAID' GROUP BY rid"
-        );
-        let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(rusqlite::params_from_iter(binds.iter()), |r| {
-                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?))
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| e.to_string())?;
-        let mut out: Vec<RoundSummary> = rows
-            .into_iter()
-            .map(|(rid, bills, total)| {
-                // shifts เรียงตามเวลาเปิด ตัวท้ายสุดของรอบจึงบอกเวลาจบรอบ
-                let last = rid.and_then(|rid| {
-                    shifts.iter().rev().find(|s| rounds.get(&s.id).is_some_and(|r| r.round_id == rid))
-                });
-                RoundSummary {
-                    staff: last.map(|s| s.staff.clone()).unwrap_or_default(),
-                    device_no: last.map_or(0, |s| s.device_no),
-                    started_at: last.map(|s| rounds[&s.id].started_at.clone()).unwrap_or_default(),
-                    ended_at: last.and_then(|s| s.closed_at.clone()),
-                    bills,
-                    total: r2(total),
-                }
-            })
-            .collect();
-        out.sort_by(|a, b| {
-            (a.started_at.is_empty(), &a.started_at).cmp(&(b.started_at.is_empty(), &b.started_at))
-        });
-        Ok(out)
-    }
-
-    /// วันที่ที่หน้าประวัติบิลควรเปิดมาเจอ: วันของรอบที่กำลังทำอยู่หรือเพิ่งสรุปยอดไป ไม่มีรอบใช้วันนี้
-    pub fn business_day(&self) -> Result<String, String> {
-        self.business_day_at(&now_local())
-    }
-
-    fn business_day_at(&self, now: &str) -> Result<String, String> {
-        let today = now.get(..10).unwrap_or(now);
-        let device_no = self.get_local("device_no", "1").parse::<i64>().unwrap_or(1);
-        let (shifts, rounds) = self.load_rounds()?;
-        let current = shifts.iter().rev().find(|s| s.device_no == device_no).filter(|s| s.in_progress(now));
-        Ok(match current.and_then(|s| rounds.get(&s.id)) {
-            Some(r) if r.covers(now) => r.day().to_string(),
-            _ => today.to_string(),
-        })
-    }
-
     pub fn sales_item_summary(
         &self,
-        from: Option<&str>,
-        to: Option<&str>,
+        f: &SalesFilter,
     ) -> Result<Vec<SalesItemSummaryRow>, String> {
-        let (w_sql, binds) = self.sales_where(&SalesFilter {
-            from: from.map(String::from),
-            to: to.map(String::from),
-            status: Some("PAID".into()),
-            q: None,
-        })?;
+        let (w_sql, binds) = self.sales_where(&SalesFilter { status: Some("PAID".into()), ..f.clone() })?;
         let sql = format!(
             "SELECT i.name, i.size, i.unit, SUM(i.qty) AS qty, SUM(i.subtotal) AS subtotal
              FROM sale_items i JOIN sales s ON s.id = i.sale_id
@@ -4248,17 +4290,16 @@ mod tests {
     /// ยอดของช่วงวันที่ พร้อมตรวจว่ารายงานทุกตัวให้ยอดเดียวกัน
     fn total_of(db: &Db, from: &str, to: &str) -> f64 {
         let opt = |s: &str| (!s.is_empty()).then(|| s.to_string());
-        let f = SalesFilter { from: opt(from), to: opt(to), status: None, q: None };
+        let f = SalesFilter { from: opt(from), to: opt(to), ..Default::default() };
         let total = db.sales_summary(&f).unwrap().total;
         let list: f64 = db.list_sales(&f).unwrap().iter().map(|s| s.total).sum();
         let items: f64 = db
-            .sales_item_summary(f.from.as_deref(), f.to.as_deref())
+            .sales_item_summary(&f)
             .unwrap()
             .iter()
             .map(|i| i.subtotal)
             .sum();
-        let rounds: f64 = db.round_summary(&f).unwrap().iter().map(|r| r.total).sum();
-        assert_eq!((list, items, rounds), (total, total, total), "{from}..{to}");
+        assert_eq!((list, items), (total, total), "{from}..{to}");
         total
     }
 
@@ -4273,21 +4314,6 @@ mod tests {
         assert_eq!(total_of(&db, "", ""), 4257.0);
         assert_eq!(total_of(&db, "2026-12-26", ""), 160.0);
         assert_eq!(total_of(&db, "", "2026-12-25"), 4097.0);
-
-        let f = SalesFilter { from: Some("2026-12-25".into()), to: Some("2026-12-26".into()), status: None, q: None };
-        let rounds: Vec<_> = db
-            .round_summary(&f)
-            .unwrap()
-            .into_iter()
-            .map(|r| (r.staff, r.started_at, r.ended_at, r.bills, r.total))
-            .collect();
-        assert_eq!(
-            rounds,
-            vec![
-                ("staffa".into(), "2026-12-25 22:55:53".into(), Some("2026-12-26 08:18:29".to_string()), 3, 4097.0),
-                ("staffb".into(), "2026-12-26 08:19:14".into(), None, 1, 160.0),
-            ]
-        );
         cleanup(&path);
     }
 
@@ -4301,23 +4327,6 @@ mod tests {
         assert_eq!(total_of(&db, "2026-12-24", "2026-12-24"), 1.0);
         assert_eq!(total_of(&db, "2026-12-25", "2026-12-25"), 0.0);
         assert_eq!(total_of(&db, "2026-12-26", "2026-12-26"), 6.0);
-        cleanup(&path);
-    }
-
-    #[test]
-    fn business_day_follows_the_open_round() {
-        let (db, path) = temp_db();
-        assert_eq!(db.business_day_at("2026-12-26 01:00:00").unwrap(), "2026-12-26");
-        db.set_local("device_no", "3").unwrap();
-        put_shift(&db, "sh1", "staffa", 3, "2026-12-25 22:55:53", Some("2026-12-26 01:44:35"));
-        // เพิ่งสรุปยอดหลังเที่ยงคืน เปิดประวัติบิลต้องยังเห็นรอบที่เพิ่งจบ
-        assert_eq!(db.business_day_at("2026-12-26 01:46:00").unwrap(), "2026-12-25");
-        assert_eq!(db.business_day_at("2026-12-26 03:44:35").unwrap(), "2026-12-25");
-        assert_eq!(db.business_day_at("2026-12-26 03:44:36").unwrap(), "2026-12-26");
-        put_shift(&db, "sh2", "staffa", 3, "2026-12-26 01:49:25", None);
-        assert_eq!(db.business_day_at("2026-12-26 03:00:00").unwrap(), "2026-12-25");
-        assert_eq!(db.business_day_at("2026-12-26 22:55:52").unwrap(), "2026-12-25");
-        assert_eq!(db.business_day_at("2026-12-26 22:55:53").unwrap(), "2026-12-26");
         cleanup(&path);
     }
 
@@ -4337,13 +4346,75 @@ mod tests {
         let mut seen: HashMap<String, i32> = HashMap::new();
         for d in 0..32 {
             let day = Some(at(d * 1440)[..10].to_string());
-            let f = SalesFilter { from: day.clone(), to: day, status: None, q: None };
+            let f = SalesFilter { from: day.clone(), to: day, ..Default::default() };
             for s in db.list_sales(&f).unwrap() {
                 *seen.entry(s.id).or_default() += 1;
             }
         }
         assert_eq!(seen.len(), 180);
         assert!(seen.values().all(|n| *n == 1), "{seen:?}");
+        cleanup(&path);
+    }
+
+    fn ids(db: &Db, f: SalesFilter) -> Vec<String> {
+        let f = db.visible_sales_filter(f).unwrap();
+        let list = db.list_sales(&f).unwrap();
+        let paid: f64 = list.iter().filter(|s| s.status == "PAID").map(|s| s.total).sum();
+        let items: f64 = db.sales_item_summary(&f).unwrap().iter().map(|i| i.subtotal).sum();
+        assert_eq!((db.sales_summary(&f).unwrap().total, items), (paid, paid));
+        list.into_iter().map(|s| s.id).collect()
+    }
+
+    fn of_shift(id: &str, day: &str) -> SalesFilter {
+        SalesFilter { shift_id: Some(id.into()), from: Some(day.into()), to: Some(day.into()), ..Default::default() }
+    }
+
+    fn shift_ids(h: &HistoryDay) -> Vec<(&str, i64)> {
+        h.shifts.iter().map(|s| (s.id.as_str(), s.bills)).collect()
+    }
+
+    #[test]
+    fn owner_sees_bills_of_one_shift_at_a_time() {
+        let (db, path) = temp_db();
+        bai_ploen_dee(&db);
+        db.set_local("account_role", "owner").unwrap();
+        db.set_local("device_no", "5").unwrap();
+        put_shift(&db, "mine", "boss", 5, "2026-12-26 10:00:00", None);
+        put_shift(&db, "idle", "boss", 6, "2026-12-26 10:30:00", None);
+        put_sale(&db, "old", 7.0, "2026-12-25 08:00:00", "");
+
+        // กะของเจ้าของยังไม่มีบิล จึงเปิดมาเจอกะล่าสุดของร้าน
+        let h = db.history_shifts(None).unwrap();
+        assert_eq!((h.day.as_str(), shift_ids(&h)), ("2026-12-26", vec![("sh3", 1), ("mine", 0), ("sh2", 1)]));
+        let h = db.history_shifts(Some("2026-12-25")).unwrap();
+        assert_eq!(shift_ids(&h), vec![("sh1", 2), ("", 1)]);
+        assert!(db.history_shifts(Some("2026-12-20")).unwrap().shifts.is_empty());
+
+        // กะข้ามเที่ยงคืนได้บิลครบทั้งกะ และแต่ละกะไม่ปนกัน
+        assert_eq!(ids(&db, of_shift("sh1", "2026-12-25")), vec!["b2", "b1"]);
+        assert_eq!(ids(&db, of_shift("sh2", "2026-12-26")), vec!["b3"]);
+        assert_eq!(ids(&db, of_shift("", "2026-12-25")), vec!["old"]);
+
+        put_sale(&db, "b5", 9.0, "2026-12-26 10:05:00", "mine");
+        assert_eq!(db.history_shifts(None).unwrap().shifts[0].id, "mine");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn staff_sees_only_the_shift_open_on_this_device() {
+        let (db, path) = temp_db();
+        bai_ploen_dee(&db);
+        db.set_local("account_role", "staff").unwrap();
+        db.set_local("device_no", "3").unwrap();
+        for f in [SalesFilter::default(), of_shift("sh1", "2026-12-25"), of_shift("", "2026-12-25")] {
+            assert_eq!(ids(&db, f), vec!["b4"]);
+        }
+        for day in [None, Some("2026-12-25")] {
+            assert_eq!(shift_ids(&db.history_shifts(day).unwrap()), vec![("sh3", 1)]);
+        }
+        db.conn.execute("UPDATE shifts SET status='CLOSED', closed_at='2026-12-26 12:00:00'", []).unwrap();
+        assert!(ids(&db, of_shift("sh3", "2026-12-26")).is_empty());
+        assert!(db.history_shifts(None).unwrap().shifts.is_empty());
         cleanup(&path);
     }
 

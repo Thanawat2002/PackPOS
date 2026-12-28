@@ -29,6 +29,8 @@ const CELL = 'h-8 w-full px-2 text-sm';
 interface BulkEditDialogProps {
   /** ชื่อหมวด หรือ null = สินค้าทุกหมวด */
   category: string | null;
+  /** แก้เฉพาะสินค้าที่เลือกมา (ติ๊กไว้ให้ทุกตัว) */
+  selected?: ReadonlySet<string>;
   products: Product[];
   categories: string[];
   readOnly: boolean;
@@ -36,16 +38,26 @@ interface BulkEditDialogProps {
   onSaved: () => void;
 }
 
-export function BulkEditDialog({ category, products, categories, readOnly, onClose, onSaved }: BulkEditDialogProps) {
+export function BulkEditDialog({
+  category,
+  selected,
+  products,
+  categories,
+  readOnly,
+  onClose,
+  onSaved,
+}: BulkEditDialogProps) {
   // จำรายการตอนเปิด สินค้าที่เพิ่งเปลี่ยนหมวดระหว่าง sync จะได้ไม่หายจากตารางกลางคัน
   const [ids] = useState(
     () =>
       new Set(
-        products.filter((p) => category === null || (p.category || '').trim() === category).map((p) => p.id)
+        products
+          .filter((p) => (selected ? selected.has(p.id) : category === null || (p.category || '').trim() === category))
+          .map((p) => p.id)
       )
   );
   const [edits, setEdits] = useState<Edits>({});
-  const [ticked, setTicked] = useState<Set<string>>(new Set());
+  const [ticked, setTicked] = useState<Set<string>>(() => new Set(selected ? ids : []));
   const [bulk, setBulk] = useState<ProductDraft>(NO_BULK);
   const [search, setSearch] = useState('');
   const [busy, setBusy] = useState(false);
@@ -136,7 +148,7 @@ export function BulkEditDialog({ category, products, categories, readOnly, onClo
       >
         <DialogHeader>
           <DialogTitle>
-            แก้ไขสินค้า{category === null ? 'ทุกหมวด' : `ในหมวด "${category}"`} ({rows.length})
+            แก้ไขสินค้า{selected ? 'ที่เลือก' : category === null ? 'ทุกหมวด' : `ในหมวด "${category}"`} ({rows.length})
           </DialogTitle>
           <DialogDescription>
             แก้ในตารางได้ทีละตัว หรือติ๊กหลายตัวแล้วใส่ค่าเดียวกันจากแถบสีเขียว ข้อมูลจะเปลี่ยนเมื่อกดบันทึก

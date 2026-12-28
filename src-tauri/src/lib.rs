@@ -15,8 +15,8 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
 
 use db::{
-    AddMovementInput, CloseShiftInput, CreateSaleInput, Db, Movement, MovementFilter,
-    OpenShiftInput, Product, ProductPatch, RoundSummary, Sale, SalesFilter, SalesItemSummaryRow, SalesSummary,
+    AddMovementInput, CloseShiftInput, CreateSaleInput, Db, HistoryDay, Movement, MovementFilter,
+    OpenShiftInput, Product, ProductPatch, Sale, SalesFilter, SalesItemSummaryRow, SalesSummary,
     SaveProductInput, Shift,
 };
 use license::LicenseStatus;
@@ -87,7 +87,6 @@ struct SyncConfigView {
 struct DailyReportData {
     summary: SalesSummary,
     items: Vec<SalesItemSummaryRow>,
-    rounds: Vec<RoundSummary>,
     printed_at: String,
 }
 
@@ -217,29 +216,13 @@ fn create_sale(
     Ok(created)
 }
 
-fn clamp_staff_sales_filter(db: &Db, mut filter: SalesFilter) -> SalesFilter {
-    if db.get_sync_config().account_role == "staff" {
-        let min_day = (chrono::Local::now().date_naive() - chrono::Duration::days(2))
-            .format("%Y-%m-%d")
-            .to_string();
-        let needs_clamp = match filter.from.as_deref() {
-            Some(f) if !f.trim().is_empty() => f < min_day.as_str(),
-            _ => true,
-        };
-        if needs_clamp {
-            filter.from = Some(min_day);
-        }
-    }
-    filter
-}
-
 #[tauri::command(async)]
 fn list_sales(
     state: State<'_, AppState>,
     filter: Option<SalesFilter>,
 ) -> Result<Vec<Sale>, String> {
     let guard = state.db.lock().map_err(|_| "DB lock error")?;
-    let f = clamp_staff_sales_filter(&guard, filter.unwrap_or_default());
+    let f = guard.visible_sales_filter(filter.unwrap_or_default())?;
     guard.list_sales(&f)
 }
 
@@ -254,39 +237,28 @@ fn sales_summary(
     filter: Option<SalesFilter>,
 ) -> Result<SalesSummary, String> {
     let guard = state.db.lock().map_err(|_| "DB lock error")?;
-    let f = clamp_staff_sales_filter(&guard, filter.unwrap_or_default());
+    let f = guard.visible_sales_filter(filter.unwrap_or_default())?;
     guard.sales_summary(&f)
 }
 
 #[tauri::command(async)]
-fn business_day(state: State<'_, AppState>) -> Result<String, String> {
-    state.db.lock().map_err(|_| "DB lock error")?.business_day()
+fn history_shifts(state: State<'_, AppState>, day: Option<String>) -> Result<HistoryDay, String> {
+    state.db.lock().map_err(|_| "DB lock error")?.history_shifts(day.as_deref())
 }
 
 #[tauri::command(async)]
 fn daily_report(
     state: State<'_, AppState>,
-    from: Option<String>,
-    to: Option<String>,
+    filter: Option<SalesFilter>,
 ) -> Result<DailyReportData, String> {
     let guard = state.db.lock().map_err(|_| "DB lock error")?;
-    let f = clamp_staff_sales_filter(
-        &guard,
-        SalesFilter {
-            from,
-            to,
-            status: None,
-            q: None,
-        },
-    );
+    let f = guard.visible_sales_filter(filter.unwrap_or_default())?;
     let summary = guard.sales_summary(&f)?;
-    let items = guard.sales_item_summary(f.from.as_deref(), f.to.as_deref())?;
-    let rounds = guard.round_summary(&f)?;
+    let items = guard.sales_item_summary(&f)?;
     let printed_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     Ok(DailyReportData {
         summary,
         items,
-        rounds,
         printed_at,
     })
 }
@@ -800,7 +772,7 @@ pub fn run() {
             list_sales,
             get_sale,
             sales_summary,
-            business_day,
+            history_shifts,
             daily_report,
             void_sale,
             get_settings,

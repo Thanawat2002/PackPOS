@@ -114,20 +114,32 @@ export interface SalesItemSummaryRow {
   subtotal: number;
 }
 
-/** ยอดของรอบทำงานในช่วงที่เลือก แถวที่ staff ว่าง = บิลที่ไม่ได้นับตามรอบ */
-export interface RoundSummary {
+/** กะที่เลือกดูได้ในหน้าประวัติบิล (id ว่าง = บิลที่ไม่มีกะของวันนั้น) */
+export interface HistoryShift {
+  id: string;
   staff: string;
   device_no: number;
-  started_at: string;
-  ended_at: string | null;
+  opened_at: string;
+  closed_at: string | null;
   bills: number;
-  total: number;
+}
+
+export interface HistoryDay {
+  day: string;
+  shifts: HistoryShift[];
+}
+
+export interface SalesFilter {
+  shift_id?: string;
+  from?: string;
+  to?: string;
+  status?: string;
+  q?: string;
 }
 
 export interface DailyReportData {
   summary: SalesSummary;
   items: SalesItemSummaryRow[];
-  rounds: RoundSummary[];
   printed_at: string;
 }
 

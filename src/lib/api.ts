@@ -5,11 +5,13 @@ import { createImageLoader } from '@/lib/images';
 import type {
   AutoBackupStatus,
   DailyReportData,
+  HistoryDay,
   LicenseStatus,
   Movement,
   Product,
   ProductPatch,
   Sale,
+  SalesFilter,
   SalesSummary,
   SaveProductInput,
   SettingsMap,
@@ -51,14 +53,11 @@ export const api = {
     note: string;
     staff: string;
   }) => invoke<Sale>('create_sale', { sale }),
-  listSales: (filter?: { from?: string; to?: string; status?: string; q?: string }) =>
-    invoke<Sale[]>('list_sales', { filter: filter || null }),
+  listSales: (filter: SalesFilter) => invoke<Sale[]>('list_sales', { filter }),
   getSale: (id: string) => invoke<Sale | null>('get_sale', { id }),
-  salesSummary: (filter?: { from?: string; to?: string; status?: string; q?: string }) =>
-    invoke<SalesSummary>('sales_summary', { filter: filter || null }),
-  dailyReport: (from?: string, to?: string) =>
-    invoke<DailyReportData>('daily_report', { from: from || null, to: to || null }),
-  businessDay: () => invoke<string>('business_day'),
+  salesSummary: (filter: SalesFilter) => invoke<SalesSummary>('sales_summary', { filter }),
+  dailyReport: (filter: SalesFilter) => invoke<DailyReportData>('daily_report', { filter }),
+  historyShifts: (day?: string) => invoke<HistoryDay>('history_shifts', { day: day || null }),
   voidSale: (id: string, reason: string) => invoke<Sale>('void_sale', { id, reason }),
 
   getSettings: () => invoke<SettingsMap>('get_settings'),

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Ban, Download, Eye, FileText, Printer, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
@@ -16,10 +16,10 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { api } from '@/lib/api';
-import { int, money, todayStr } from '@/lib/format';
+import { int, money } from '@/lib/format';
 import { buildDailySummary, buildReceipt } from '@/lib/slip';
 import { nameOf } from '@/lib/names';
-import type { Sale, SalesSummary, SettingsMap } from '@/types';
+import type { HistoryDay, HistoryShift, Sale, SalesSummary, SettingsMap } from '@/types';
 
 interface HistoryPageProps {
   settings: SettingsMap;
@@ -30,10 +30,19 @@ interface HistoryPageProps {
   onPreview: (preview: { title: string; html: string }) => void;
 }
 
-function daysAgoStr(days: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - days);
-  return d.toLocaleString('sv-SE').slice(0, 10);
+const hhmm = (s: string) => s.slice(11, 16);
+const dayMonth = (s: string) => `${s.slice(8, 10)}/${s.slice(5, 7)}`;
+
+/** "17:38 – 28/12 11:53" ใส่วันที่ของเวลาจบเมื่อข้ามวัน */
+function shiftTime(s: HistoryShift): string {
+  if (!s.closed_at) return `${hhmm(s.opened_at)} – ยังไม่ปิดกะ`;
+  const crossed = s.closed_at.slice(0, 10) !== s.opened_at.slice(0, 10);
+  return `${hhmm(s.opened_at)} – ${crossed ? `${dayMonth(s.closed_at)} ` : ''}${hhmm(s.closed_at)}`;
+}
+
+function shiftLabel(s: HistoryShift): string {
+  const who = s.id ? `${shiftTime(s)} · ${nameOf(s.staff)}` : 'บิลที่ไม่มีกะ';
+  return `${who} · ${int(s.bills)} บิล`;
 }
 
 export function HistoryPage({
@@ -44,12 +53,8 @@ export function HistoryPage({
   onRefresh,
   onPreview,
 }: HistoryPageProps) {
-  const today = todayStr();
-  const minDate = isStaff ? daysAgoStr(2) : undefined;
-  // ว่างไว้จนรู้วันของรอบที่กำลังทำอยู่ ไม่งั้นหลังเที่ยงคืนจะเปิดมาเจอหน้าว่าง
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
-  const [ready, setReady] = useState(false);
+  const [hist, setHist] = useState<HistoryDay | null>(null);
+  const [shiftId, setShiftId] = useState('');
   const [status, setStatus] = useState('');
   const [q, setQ] = useState('');
   const [sales, setSales] = useState<Sale[]>([]);
@@ -58,32 +63,52 @@ export function HistoryPage({
   const [voidReason, setVoidReason] = useState('');
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    api
-      .businessDay()
-      .catch(() => todayStr())
-      .then((day) => {
-        setFrom(day);
-        setTo(day);
-        setReady(true);
-      });
+  const shift = hist?.shifts.find((s) => s.id === shiftId) ?? null;
+  const day = hist?.day ?? '';
+  // คำตอบของคำขอเก่าที่มาถึงทีหลังต้องไม่ทับของที่เพิ่งเลือก
+  const shiftReq = useRef(0);
+  const salesReq = useRef(0);
+
+  const loadShifts = useCallback(async (d?: string, keep?: string) => {
+    const req = ++shiftReq.current;
+    try {
+      const next = await api.historyShifts(d);
+      if (req !== shiftReq.current) return;
+      setHist(next);
+      setShiftId(next.shifts.find((s) => s.id === keep)?.id ?? next.shifts[0]?.id ?? '');
+    } catch (err) {
+      toast.error(String(err));
+    }
   }, []);
 
+  useEffect(() => {
+    loadShifts();
+  }, [loadShifts]);
+
   const load = useCallback(async () => {
-    if (!ready) return;
+    const req = ++salesReq.current;
+    if (!shift) {
+      setSales([]);
+      setSummary(null);
+      return;
+    }
     try {
-      const filter = { from, to, status: status || undefined, q: q || undefined };
+      const filter = { shift_id: shift.id, from: day, to: day, status: status || undefined, q: q || undefined };
       const [list, sum] = await Promise.all([api.listSales(filter), api.salesSummary(filter)]);
+      if (req !== salesReq.current) return;
       setSales(list);
       setSummary(sum);
     } catch (err) {
       toast.error(String(err));
     }
-  }, [ready, from, to, status, q]);
+  }, [shift, day, status, q]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  // โหลดรายชื่อกะใหม่ทำให้ shift เปลี่ยน บิลจึงโหลดตามเอง
+  const refresh = () => loadShifts(isStaff ? undefined : day || undefined, shiftId);
 
   async function openReceipt(id: string, previewOnly: boolean) {
     try {
@@ -102,12 +127,13 @@ export function HistoryPage({
 
   async function handleDailySummary(previewOnly: boolean) {
     try {
-      const rep = await api.dailyReport(from, to);
-      const html = buildDailySummary({ ...rep, from, to }, settings);
+      if (!shift) return;
+      const rep = await api.dailyReport({ shift_id: shift.id, from: day, to: day });
+      const html = buildDailySummary({ ...rep, shift }, settings);
       if (previewOnly) {
-        onPreview({ title: `สรุปยอด ${from}`, html });
+        onPreview({ title: `สรุปยอดกะ ${day}`, html });
       } else {
-        await api.printHtml(html, `สรุปยอด ${from}`);
+        await api.printHtml(html, `สรุปยอดกะ ${day}`);
       }
     } catch (err) {
       toast.error(String(err));
@@ -124,7 +150,7 @@ export function HistoryPage({
       setVoidReason('');
       toast.success(`ยกเลิกบิล #${voidTarget.receipt_no} และคืนสต๊อกแล้ว`);
       onRefresh();
-      await load();
+      await refresh();
     } catch (err) {
       toast.error(String(err));
     } finally {
@@ -135,7 +161,7 @@ export function HistoryPage({
   async function handleExport() {
     try {
       const saved = await api.exportCsv(
-        `packpos-sales-${from || today}.csv`,
+        `packpos-sales-${shift?.id ? shift.opened_at.slice(0, 16).replace(' ', '-').replace(':', '') : day}.csv`,
         ['เลขที่บิล', 'วันเวลา', 'รายการ', 'ส่วนลด', 'ยอดสุทธิ', 'ชำระโดย', 'พนักงาน', 'หมายเหตุ', 'สถานะ', 'เหตุผลที่ยกเลิก'],
         sales.map((s) => [
           s.receipt_no,
@@ -164,37 +190,31 @@ export function HistoryPage({
     <div className="space-y-4">
       <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-2">
-          <Input
-            type="date"
-            value={from}
-            min={minDate}
-            onChange={(e) => {
-              const v = e.target.value;
-              if (minDate && v && v < minDate) {
-                toast.info('พนักงานดูประวัติบิลย้อนหลังได้สูงสุด 3 วัน');
-                setFrom(minDate);
-              } else {
-                setFrom(v);
-              }
-            }}
-            className="h-9 w-auto rounded-xl bg-white"
-          />
-          <span className="text-slate-400">–</span>
-          <Input
-            type="date"
-            value={to}
-            min={minDate}
-            onChange={(e) => {
-              const v = e.target.value;
-              if (minDate && v && v < minDate) {
-                toast.info('พนักงานดูประวัติบิลย้อนหลังได้สูงสุด 3 วัน');
-                setTo(minDate);
-              } else {
-                setTo(v);
-              }
-            }}
-            className="h-9 w-auto rounded-xl bg-white"
-          />
+          {!isStaff && (
+            <>
+              <Input
+                type="date"
+                aria-label="วันที่เปิดกะ"
+                value={day}
+                onChange={(e) => e.target.value && loadShifts(e.target.value)}
+                className="h-9 w-auto rounded-xl bg-white"
+              />
+              <Select
+                aria-label="เลือกกะ"
+                value={shiftId}
+                disabled={!hist?.shifts.length}
+                onChange={(e) => setShiftId(e.target.value)}
+                className="h-9 max-w-full rounded-xl bg-white"
+              >
+                {hist?.shifts.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {shiftLabel(s)}
+                  </option>
+                ))}
+                {!hist?.shifts.length && <option value="">ไม่มีกะในวันที่เลือก</option>}
+              </Select>
+            </>
+          )}
           <Select
             value={status}
             onChange={(e) => setStatus(e.target.value)}
@@ -217,6 +237,7 @@ export function HistoryPage({
             variant="outline"
             size="sm"
             className="h-9 rounded-xl bg-white"
+            disabled={!shift}
             onClick={() => handleDailySummary(true)}
           >
             <FileText className="h-3.5 w-3.5" />
@@ -226,6 +247,7 @@ export function HistoryPage({
             variant="outline"
             size="sm"
             className="h-9 rounded-xl bg-white"
+            disabled={!shift}
             onClick={handleExport}
           >
             <Download className="h-3.5 w-3.5" />
@@ -235,7 +257,7 @@ export function HistoryPage({
             variant="outline"
             size="icon"
             className="h-9 w-9 rounded-xl bg-white"
-            onClick={load}
+            onClick={refresh}
             title="โหลดใหม่"
           >
             <RefreshCw className="h-4 w-4" />
@@ -243,14 +265,12 @@ export function HistoryPage({
         </div>
       </div>
 
-      {isStaff && (
-        <div className="text-xs text-slate-500">
-          สิทธิ์พนักงาน: ดูประวัติบิลย้อนหลังได้สูงสุด 3 วัน (ตั้งแต่ {minDate})
-        </div>
-      )}
-
       <p className="text-xs text-slate-500">
-        นับยอดตามวันที่เริ่มรอบทำงาน บิลหลังเที่ยงคืนของรอบเดิมอยู่ในวันก่อนหน้า
+        {shift
+          ? shift.id
+            ? `${isStaff ? 'กะของคุณ' : `กะของ ${nameOf(shift.staff)}`} ${dayMonth(shift.opened_at)} ${shiftTime(shift)} แสดงเฉพาะบิลของกะนี้`
+            : 'บิลเก่าที่ไม่ได้บันทึกว่าเป็นของกะไหน'
+          : hist && (isStaff ? 'ยังไม่มีกะที่เปิดอยู่' : 'วันที่เลือกไม่มีบิล ลองเลือกวันอื่น')}
       </p>
 
       {summary && (
@@ -339,7 +359,7 @@ export function HistoryPage({
         ))}
         {!sales.length && (
           <div className="rounded-2xl border border-slate-200 bg-white py-10 text-center text-sm text-slate-400">
-            ไม่พบบิลในช่วงนี้
+            ไม่พบบิลในกะนี้
           </div>
         )}
       </div>
@@ -429,7 +449,7 @@ export function HistoryPage({
               </TableBody>
             </Table>
           ) : (
-            <div className="py-10 text-center text-sm text-muted-foreground">ไม่พบบิลในช่วงนี้</div>
+            <div className="py-10 text-center text-sm text-muted-foreground">ไม่พบบิลในกะนี้</div>
           )}
         </CardContent>
       </Card>
