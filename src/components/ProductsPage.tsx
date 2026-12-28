@@ -1,10 +1,12 @@
 import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import { ChevronDown, Crop, Download, ImagePlus, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
+import { BulkEditDialog } from '@/components/BulkEditDialog';
 import { ImageCropDialog } from '@/components/ImageCropDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import {
@@ -17,6 +19,7 @@ import {
 } from '@/components/ui/table';
 import { api } from '@/lib/api';
 import { int, money, sortProducts, todayStr } from '@/lib/format';
+import { cn } from '@/lib/utils';
 import type { Product } from '@/types';
 
 const UNIT_PRESETS = ['ชิ้น', 'อัน', 'กล่อง', 'แพ็ค', 'ขวด', 'แก้ว', 'ซอง', 'ใบ', 'ม้วน', 'กก.'];
@@ -171,6 +174,8 @@ export function ProductsPage({
   const [editing, setEditing] = useState<ProductFormState | null>(null);
   const [cropSrc, setCropSrc] = useState('');
   const [busy, setBusy] = useState(false);
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
+  const [bulkOpen, setBulkOpen] = useState(false);
 
   const nameOptions = useMemo(
     () => [...new Set(products.map((p) => p.name).filter(Boolean))],
@@ -200,6 +205,22 @@ export function ProductsPage({
       )
       .sort(sortProducts);
   }, [products, search]);
+
+  // นับจากสินค้าที่ยังมีอยู่ เพราะตัวที่ติ๊กไว้อาจถูกลบจากเครื่องอื่น
+  const tickedCount = products.filter((p) => ticked.has(p.id)).length;
+  const shownTicked = list.filter((p) => ticked.has(p.id)).length;
+  const allShownTicked = list.length > 0 && shownTicked === list.length;
+
+  function tick(items: Product[], on: boolean) {
+    setTicked((prev) => {
+      const next = new Set(prev);
+      for (const p of items) {
+        if (on) next.add(p.id);
+        else next.delete(p.id);
+      }
+      return next;
+    });
+  }
 
   function openEdit(p: Product) {
     setEditing({
@@ -356,8 +377,52 @@ export function ProductsPage({
         </div>
       </div>
 
+      {canEdit && tickedCount > 0 && (
+        <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-sm text-emerald-900 shadow-sm">
+          <span role="status">
+            เลือกแล้ว <b>{tickedCount}</b> รายการ
+            {tickedCount > shownTicked && ` (ไม่อยู่ในผลค้นหานี้ ${tickedCount - shownTicked})`}
+          </span>
+          <span className="flex gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setTicked(new Set())}>
+              ยกเลิกที่เลือก
+            </Button>
+            <Button
+              size="sm"
+              className="bg-emerald-600 text-white hover:bg-emerald-700"
+              disabled={readOnly}
+              onClick={() => setBulkOpen(true)}
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              แก้ไข {tickedCount} รายการ
+            </Button>
+          </span>
+        </div>
+      )}
+
+      {bulkOpen && (
+        <BulkEditDialog
+          category={null}
+          selected={ticked}
+          products={products}
+          categories={categoryOptions}
+          readOnly={readOnly}
+          onClose={() => setBulkOpen(false)}
+          onSaved={() => {
+            setTicked(new Set());
+            onRefresh();
+          }}
+        />
+      )}
+
       {/* Mobile Card List (< md) */}
       <div className="space-y-2 md:hidden">
+        {canEdit && list.length > 0 && (
+          <label className="flex w-fit items-center gap-2 px-1 py-1.5 text-sm text-slate-600">
+            <Checkbox checked={allShownTicked} onCheckedChange={(v) => tick(list, v === true)} />
+            เลือกทั้งหมดที่แสดง
+          </label>
+        )}
         {list.map((p, idx) => {
           const out = p.stock_qty <= 0;
           const low = !out && p.min_qty > 0 && p.stock_qty <= p.min_qty;
@@ -368,6 +433,15 @@ export function ProductsPage({
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex min-w-0 items-start gap-2.5">
+                  {canEdit && (
+                    <label className="-m-2 p-2.5">
+                      <Checkbox
+                        aria-label={`เลือก ${[p.name, p.size].filter(Boolean).join(' ')}`}
+                        checked={ticked.has(p.id)}
+                        onCheckedChange={(v) => tick([p], v === true)}
+                      />
+                    </label>
+                  )}
                   {p.image && (
                     <img
                       src={p.image}
@@ -457,6 +531,17 @@ export function ProductsPage({
             <Table>
               <TableHeader>
                 <TableRow>
+                  {canEdit && (
+                    <TableHead className="w-10 p-0">
+                      <label className="flex cursor-pointer items-center justify-center p-3">
+                        <Checkbox
+                          aria-label="เลือกทั้งหมดที่แสดง"
+                          checked={allShownTicked}
+                          onCheckedChange={(v) => tick(list, v === true)}
+                        />
+                      </label>
+                    </TableHead>
+                  )}
                   <TableHead className="w-12 text-center">#</TableHead>
                   <TableHead>ชื่อสินค้า</TableHead>
                   <TableHead>หมวดหมู่</TableHead>
@@ -472,7 +557,21 @@ export function ProductsPage({
               </TableHeader>
               <TableBody>
                 {list.map((p, idx) => (
-                  <TableRow key={p.id} className={!p.active ? 'opacity-60' : ''}>
+                  <TableRow
+                    key={p.id}
+                    className={cn(!p.active && 'opacity-60', ticked.has(p.id) && 'bg-emerald-50/60')}
+                  >
+                    {canEdit && (
+                      <TableCell className="p-0">
+                        <label className="flex cursor-pointer items-center justify-center p-3">
+                          <Checkbox
+                            aria-label={`เลือก ${[p.name, p.size].filter(Boolean).join(' ')}`}
+                            checked={ticked.has(p.id)}
+                            onCheckedChange={(v) => tick([p], v === true)}
+                          />
+                        </label>
+                      </TableCell>
+                    )}
                     <TableCell className="text-center font-mono text-xs tabular-nums text-muted-foreground">
                       {idx + 1}
                     </TableCell>
